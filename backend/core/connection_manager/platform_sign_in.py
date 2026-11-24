@@ -14,7 +14,8 @@ The person must already be signed in to our pages. When our own sign-in is also 
 linked Microsoft account must be the same person: queries run "as the user", and that must
 mean the user who is signed in, not whichever account they happened to pick in Microsoft's
 account chooser. An `account` id from the address is only ever looked up among the signed-in
-person's own accounts.
+person's own accounts, and a `slot` (which part of which connection the sign-in is for) only
+among their own connections.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from fastapi.responses import RedirectResponse, Response
 
 from backend.core.auth.identity import SignInFailed
 from backend.core.auth.sign_in import login_url, safe_next
+from backend.core.connection_manager import iq_connections
 from backend.core.connection_manager.credentials import read_secret, save_link
 from backend.core.connection_manager.platform_accounts import (
     AccountInfo,
@@ -84,6 +86,20 @@ def _account(request: Request, account_id: str) -> AccountInfo | None:
     return account_by_id(request.app.state.db, browser.user_id, account_id)
 
 
+def _own_slot(request: Request, slot: str) -> str | None:
+    """`slot` when it is a part of one of the signed-in person's own connections."""
+    browser = request.app.state.sessions.read(request)
+    part = iq_connections.Part.parse(slot)
+    if browser is None or part is None:
+        return None
+    with request.app.state.db.session() as session:
+        try:
+            iq_connections.owned(session, browser.user_id, part.connection_id)
+        except iq_connections.ConnectionNotFound:
+            return None
+    return part.slot
+
+
 def _account_secret(request: Request, account: AccountInfo) -> tuple[uuid.UUID, dict[str, Any]]:
     """The credential an OAuth account signs in with (its app details), or ValueError."""
     state = request.app.state
@@ -104,15 +120,19 @@ def _account_secret(request: Request, account: AccountInfo) -> tuple[uuid.UUID, 
 
 @router.get("/auth/platform/entra/start")
 def link_start(request: Request, next: str | None = None, platform: str = "",
-               account: str = "") -> Response:
+               account: str = "", slot: str = "") -> Response:
     state = request.app.state
     if not state.entra.ready():
         return error_page(request, "Not available",
                           "This server is not set up for Microsoft sign-in.")
     away = _signed_out(request, "/auth/platform/entra/start", next=safe_next(next),
-                       platform=platform, account=account)
+                       platform=platform, account=account, slot=slot)
     if away is not None:
         return away
+    owned_slot = _own_slot(request, slot)
+    if owned_slot is None:
+        return error_page(request, "Sign-in expired", "Open the connection again in My "
+                                                      "connections and reconnect it there.")
     # Asking for the platform's own resource makes Microsoft show its consent. Relinking
     # from Settings names no platform: that is Fabric's.
     chosen = _account(request, account)
@@ -125,6 +145,7 @@ def link_start(request: Request, next: str | None = None, platform: str = "",
     destination, kept = state.entra.begin_link(
         f"{state.settings.public_base_url}{ENTRA_CALLBACK}", scopes)
     kept["account"] = str(chosen.id) if chosen and chosen.id else ""
+    kept["slot"] = owned_slot
     return _begin(request, "link-entra", destination, kept, next)
 
 
@@ -149,11 +170,16 @@ def link_callback(request: Request) -> Response:
             log.warning("User %s tried to link a different Microsoft account", user.id)
             return error_page(request, "Different account", "Link the same Microsoft account "
                                                             "you signed in to IQ Connect with.")
-        # Linking again repairs connections that were waiting for a new sign-in.
+        slot = _own_slot(request, str(kept.get("slot", "")))
+        if slot is None:
+            return error_page(request, "Link expired", "Start signing in again.")
+        # Linking again repairs this part's connection, if it was waiting for a new sign-in;
+        # no other connection part shares this sign-in.
         credential = save_link(session, state.secrets, user=user, provider="entra",
                                account=linked.tenant,
                                secret={"refresh_token": linked.refresh_token,
-                                       "subject": linked.subject, "username": linked.username})
+                                       "subject": linked.subject, "username": linked.username},
+                               slot=slot)
         user_id, credential_id = user.id, credential.id
     chosen = _account(request, str(kept.get("account", "")))
     if chosen is not None and chosen.id is not None:
@@ -217,7 +243,7 @@ def _oauth_callback(request: Request, platform: str, purpose: str, label: str) -
         save_link(session, state.secrets, user=user, provider=credential.provider,
                   account=credential.account,
                   secret={**secret, "refresh_token": linked.refresh_token,
-                          "username": linked.username})
+                          "username": linked.username}, slot=credential.slot)
         user_id = user.id
     log.info("User %s linked a %s account", user_id, label)
     response.headers["location"] = kept.get("next") or "/app"

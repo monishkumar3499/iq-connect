@@ -1,54 +1,131 @@
-# IQ Connect locally: PostgreSQL + the IQ Connect service on http://localhost:8000.
+# IQ Connect, the whole deployment on one machine -- the same layout as the AWS EC2 instance:
 #
-#   docker compose up --build        (WSL / Linux shell, in the project folder)
+#   http://localhost  ->  gateway (nginx, port 80)
+#                           /fabric/mcp/<id>      -> fabric      :8000  (also the web app)
+#                           /databricks/mcp/<id>  -> databricks  :8001
+#                           /snowflake/mcp/<id>   -> snowflake   :8002
+#                           (<id> = a connection: each connection has its own MCP URL)
+#                         db (PostgreSQL 17, localhost:5432 for pgAdmin)
 #
-# One service on port 8000 serves every platform (Fabric, Databricks, Snowflake) behind one
-# connector URL -- the same image the AWS EC2 instance runs behind the load balancer.
-# Settings come from .env (see .env.example); the values below only point the container at
-# the compose database and the /data volume. Nothing secret is written here: the database
-# password is a local-only default, override it with POSTGRES_PASSWORD in your shell.
+#   docker compose up --build -d      (WSL / Linux shell, in the project folder)
+#   docker compose ps                 every service should say "healthy"
+#   docker compose logs -f databricks
+#   docker compose down               stop (the database and keys are kept in volumes)
+#
+# Settings come from .env (copy .env.example): at least PUBLIC_BASE_URL=http://localhost and
+# POSTGRES_PASSWORD. The values under `environment` below win over .env inside the containers:
+# they point every service at the compose database and the shared key volume.
+# On AWS the same image runs with POSTGRES_HOST=<the RDS endpoint> and POSTGRES_SSLMODE=require
+# instead of the db service (README section 18).
 
 name: iq-connect
+
+x-iq-environment: &iq-environment
+  PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost}
+  DATABASE_URL: ""                       # always the POSTGRES_* database below
+  POSTGRES_HOST: db
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: ${POSTGRES_DB:-iq}
+  POSTGRES_USER: ${POSTGRES_USER:-iq}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+  POSTGRES_SSLMODE: disable              # inside the compose network only
+  HOST: 0.0.0.0
+  FRONTEND_DIR: /app/frontend/dist
+  LOCAL_KEY_FILE: /data/keys.json
+  LOCAL_SIGNING_KEY_FILE: /data/signing_keys.json
+
+x-iq-service: &iq-service
+  build: .
+  image: iq-connect:local
+  env_file:
+    - path: ${IQ_ENV_FILE:-.env}
+  volumes:
+    - iq-keys:/data                      # the encryption + signing keys, shared by all three
+  depends_on:
+    iq-init:
+      condition: service_completed_successfully
+  restart: unless-stopped
 
 services:
   db:
     image: postgres:17-alpine
     environment:
-      POSTGRES_DB: iq
-      POSTGRES_USER: iq
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-iq-local-only}
+      POSTGRES_DB: ${POSTGRES_DB:-iq}
+      POSTGRES_USER: ${POSTGRES_USER:-iq}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${POSTGRES_PUBLISH_PORT:-5432}:5432"   # pgAdmin: localhost, this port
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U iq -d iq"]
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 5s
       timeout: 3s
       retries: 20
+    restart: unless-stopped
 
-  iq-connect:
-    build: .
-    image: iq-connect:local
-    env_file: .env
+  # Runs once per `up`, before the services: creates the key files if missing (never
+  # overwrites) and updates the tables -- one copy, so three services never race a migration.
+  iq-init:
+    <<: *iq-service
     environment:
-      # These win over .env: inside the container the database is "db" and keys live on /data.
-      DATABASE_URL: postgresql+psycopg://iq:${POSTGRES_PASSWORD:-iq-local-only}@db:5432/iq
-      HOST: 0.0.0.0
-      PORT: "8000"
-      FRONTEND_DIR: /app/frontend/dist
-      LOCAL_KEY_FILE: /data/keys.json
-      LOCAL_SIGNING_KEY_FILE: /data/signing_keys.json
-    ports:
-      - "8000:8000"
-    volumes:
-      - iqdata:/data
+      <<: *iq-environment
     depends_on:
       db:
         condition: service_healthy
-    # Locally only: create the key files on the first start (never overwrites existing ones).
-    # On a real server run create-keys once by hand and back the /data volume up instead.
-    command: ["sh", "-c", "python -m backend.main create-keys && python -m backend.main migrate && exec python -m backend.main"]
+    command: ["sh", "-c", "python -m backend.main create-keys && python -m backend.main migrate"]
+    restart: "no"
+
+  fabric:
+    <<: *iq-service
+    environment:
+      <<: *iq-environment
+      MCP_PLATFORM: fabric
+      PORT: "8000"
+    ports:
+      - "127.0.0.1:8000:8000"
+    command: ["python", "-m", "backend.main"]
+
+  databricks:
+    <<: *iq-service
+    environment:
+      <<: *iq-environment
+      MCP_PLATFORM: databricks
+      PORT: "8001"
+    ports:
+      - "127.0.0.1:8001:8001"
+    command: ["python", "-m", "backend.main"]
+
+  snowflake:
+    <<: *iq-service
+    environment:
+      <<: *iq-environment
+      MCP_PLATFORM: snowflake
+      PORT: "8002"
+    ports:
+      - "127.0.0.1:8002:8002"
+    command: ["python", "-m", "backend.main"]
+
+  gateway:
+    image: nginx:1.28.0-alpine
+    ports:
+      - "${GATEWAY_PORT:-80}:80"
+    volumes:
+      - ./deploy/gateway/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      fabric:
+        condition: service_healthy
+      databricks:
+        condition: service_healthy
+      snowflake:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/health/gateway"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
     restart: unless-stopped
 
 volumes:
-  pgdata:
-  iqdata:
+  postgres-data:
+  iq-keys:

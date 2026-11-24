@@ -93,6 +93,13 @@
 @layer base {
   * { @apply border-border outline-ring/50; }
   html, body, #root { min-height: 100%; }
+  /* One standard on every screen: a 14px base (87.5% of the browser's 16px), the usual
+     size for dashboard-style web apps. Every size in the app is in rem, so text, spacing,
+     cards and the sidebar all scale from this one value and keep the same proportions on
+     phones, laptops and big monitors. It follows the person's own browser text-size
+     setting. Breakpoints are unaffected (media queries measure rem against the browser
+     default). */
+  html { font-size: 87.5%; }
   body {
     @apply bg-page text-foreground font-sans antialiased;
     font-feature-settings: "ss01";

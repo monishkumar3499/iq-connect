@@ -31,11 +31,11 @@ def safe_next(target: str | None) -> str:
     for phishing ("sign in, then land on the attacker's look-alike").
     """
     if not target or not target.startswith("/") or target.startswith(("//", "/\\")):
-        return "/"
+        return "/app"
     parts = urlsplit(target)
     if parts.scheme or parts.netloc:
-        return "/"
-    return target
+        return "/app"
+    return "/app" if target in ("/", "/setup") else target
 
 
 def login_url(next_path: str, platform: str = "") -> str:

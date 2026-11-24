@@ -9,7 +9,7 @@ itsdangerous==2.2.0               # signed browser session cookies
 pydantic==2.14.1
 pydantic-settings==2.15.0
 
-# Database: SQLite locally, PostgreSQL in production (DATABASE_URL=postgresql+psycopg://...)
+# Database: PostgreSQL (docker compose locally, Amazon RDS in production)
 sqlalchemy==2.1.4
 psycopg[binary,pool]==3.3.6
 alembic==1.20.0

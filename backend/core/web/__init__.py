@@ -15,7 +15,7 @@ from pathlib import Path
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
 
-from backend.core.web import account, setup
+from backend.core.web import account, iq_connections, setup
 from backend.core.web.common import ApiError, api_error_response
 
 # Pages show who is signed in and act with their CSRF token: never cached, never
@@ -33,7 +33,8 @@ PAGE_HEADERS = {
         "base-uri 'none'; frame-ancestors 'none'"),
 }
 # The app's own screens; everything under /app is the app's.
-APP_PATHS = ("/setup", "/connect", "/error", "/app", "/app/{rest:path}")
+APP_PATHS = ("/setup", "/connect", "/error", "/app", "/app/{rest:path}",
+             "/connection/{rest:path}")
 
 
 def frontend_dir(configured: str) -> Path:
@@ -46,12 +47,15 @@ def install(app: FastAPI) -> None:
     app.add_exception_handler(ApiError, api_error_response)
     app.include_router(setup.router)
     app.include_router(account.router)
+    app.include_router(iq_connections.router)
     dist = frontend_dir(app.state.settings.frontend_dir)
     router = APIRouter(include_in_schema=False)
 
     @router.get("/")
     def home() -> Response:
-        return RedirectResponse("/setup", status_code=307)
+        # My connections is the home page; signed out, the app sends people to /setup
+        # (the sign-in page) and back here afterwards.
+        return RedirectResponse("/app", status_code=307)
 
     def index(_: Request) -> Response:
         page = dist / "index.html"

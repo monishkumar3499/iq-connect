@@ -15,9 +15,11 @@ the resource with a real read-only call before anything is stored. Only then
 does the item turn "connected". A failure is kept on its SetupItem with a
 sentence the person can act on, and leaves every other item untouched.
 
-The same resource picked again finds its SetupItem (unique per person) and
-its connection (matched by platform resource id, see `_identity`), so
-repeating setup updates rather than duplicates.
+Every pick belongs to one part of one connection (its slot). A part holds one resource:
+connecting a new warehouse (or model) replaces the part's previous one, and never touches
+the other part or another connection. The same resource picked again finds its SetupItem
+and its connection (matched by platform resource id, see `_identity`), so repeating setup
+updates rather than duplicates.
 """
 
 from __future__ import annotations
@@ -41,10 +43,11 @@ from backend.core.connection_manager.drivers import (
     Spec,
     platform_for,
 )
+from backend.core.connection_manager.iq_connections import WAREHOUSE_PART, Part
 from backend.core.dynamic_registry.base import AdapterError, CredentialRejected
 from backend.core.security.audit import record
 from backend.shared.database import utcnow
-from backend.shared.models import DataConnection, SetupItem, User
+from backend.shared.models import DataConnection, IqConnection, SetupItem, User
 
 log = logging.getLogger(__name__)
 
@@ -76,7 +79,7 @@ class Choice:
 
 
 def record_choices(db: Any, user_id: uuid.UUID, platform: str, workspace: Resource,
-                   choices: list[Choice]) -> list[uuid.UUID]:
+                   choices: list[Choice], slot: str) -> list[uuid.UUID]:
     """
     Save the picks as pending SetupItems -- updating the person's existing item
     for the same resource -- and return their ids. An item another request is
@@ -87,11 +90,11 @@ def record_choices(db: Any, user_id: uuid.UUID, platform: str, workspace: Resour
         for choice in choices:
             item = session.scalars(select(SetupItem).where(
                 SetupItem.user_id == user_id, SetupItem.platform == platform,
-                SetupItem.workspace_id == workspace.id,
+                SetupItem.workspace_id == workspace.id, SetupItem.slot == slot,
                 SetupItem.resource_key == choice.key)).one_or_none()
             if item is None:
                 item = SetupItem(user_id=user_id, platform=platform, workspace_id=workspace.id,
-                                 resource_key=choice.key, kind=choice.kind,
+                                 resource_key=choice.key, kind=choice.kind, slot=slot,
                                  resource_id=choice.resource.id)
                 session.add(item)
             elif item.status == "connecting" and not _stale(item):
@@ -136,15 +139,16 @@ def connect_item(state: Any, user_id: uuid.UUID, item_id: uuid.UUID) -> str:
         user = session.get(User, user_id)
         org_id = user.org_id
         session.expunge(item)
-    platform = platform_for(state, item.platform, user_id)
+    part = Part.parse(item.slot)
+    platform = platform_for(state, item.platform, user_id, part) if part else None
     connection_id: uuid.UUID | None = None
     try:
-        if platform is None:
+        if platform is None or part is None:
             raise SetupProblem("This platform is not available on this server.")
         spec = platform.resolve(item)
         with db.session() as session:
             connection_id = _save_connection(session, session.get(User, user_id), item.platform,
-                                             spec)
+                                             spec, part, item_id)
             session.execute(update(SetupItem).where(SetupItem.id == item_id).values(
                 status="connected", error="", connection_id=connection_id, updated_at=utcnow()))
         outcome, error = "connected", ""
@@ -199,24 +203,37 @@ def _free_name(taken: set[str], hint: str) -> str:
     return name
 
 
-def _save_connection(session: Any, user: User, platform: str, spec: Spec) -> uuid.UUID:
+def _save_connection(session: Any, user: User, platform: str, spec: Spec, part: Part,
+                     item_id: uuid.UUID) -> uuid.UUID:
+    owner = session.get(IqConnection, part.connection_id)
+    if owner is None or owner.user_id != user.id:
+        raise SetupProblem("That connection no longer exists.")
     rows = connections.list_for_user(session, user.id)
-    row = next((r for r in rows if _identity(r) == spec.identity), None)
+    mine = [r for r in rows if r.iq_connection_id == part.connection_id
+            and connections.is_model(r) == part.is_model]
+    row = next((r for r in mine if _identity(r) == spec.identity), None)
     if row is None:
         settings = dict(spec.settings)
-        if platform == "fabric" and "sql_endpoint" in settings:
-            settings.setdefault("semantic_models", [])
         row = connections.create(
             session, user, platform=platform,
             name=_free_name({r.name.lower() for r in rows}, spec.name_hint),
-            scope=spec.scope, settings=settings, credential_id=spec.credential_id)
-        return row.id
-    # Same resource set up again: new scope and address, but the person's own name,
-    # notes and anything else the connection holds (e.g. its semantic models) stay.
-    row.scope = dict(spec.scope)
-    row.settings = {**(row.settings or {}), **spec.settings}
-    row.credential_id = spec.credential_id
-    row.status = "active"
+            scope=spec.scope, settings=settings, credential_id=spec.credential_id,
+            iq_connection_id=part.connection_id)
+    else:
+        # Same resource set up again: new scope and address, but the person's own name
+        # and notes stay.
+        row.scope = dict(spec.scope)
+        row.settings = {**(row.settings or {}), **spec.settings}
+        row.credential_id = spec.credential_id
+        row.status = "active"
+    # One resource per part: the part's previous warehouse (or model) and picks go.
+    for other in mine:
+        if other.id != row.id:
+            session.delete(other)
+    session.execute(SetupItem.__table__.delete().where(
+        SetupItem.user_id == user.id, SetupItem.slot == part.slot, SetupItem.id != item_id))
+    if part.kind == WAREHOUSE_PART:
+        owner.warehouse_platform = platform
     session.flush()
     return row.id
 
@@ -224,14 +241,14 @@ def _save_connection(session: Any, user: User, platform: str, spec: Spec) -> uui
 # --- reading back ----------------------------------------------------------------------------
 
 
-def items_for(db: Any, user_id: uuid.UUID) -> list[SetupItem]:
+def items_for(db: Any, user_id: uuid.UUID, slot: str) -> list[SetupItem]:
     """
-    The person's setup items, minus connected ones whose connection was since
-    deleted on the dashboard (they no longer describe anything real).
+    One connection part's setup items, minus connected ones whose connection was since
+    deleted (they no longer describe anything real).
     """
     with db.session() as session:
         items = list(session.scalars(
-            select(SetupItem).where(SetupItem.user_id == user_id)
+            select(SetupItem).where(SetupItem.user_id == user_id, SetupItem.slot == slot)
             .order_by(SetupItem.platform, SetupItem.workspace_name, SetupItem.kind,
                       SetupItem.resource_name)))
         live = set(session.scalars(select(DataConnection.id).where(

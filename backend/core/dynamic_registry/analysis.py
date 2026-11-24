@@ -118,7 +118,7 @@ _AUDIT_HINTS = (
     "is_current", "row_is_current", "_version",
 )
 
-# Type families across T-SQL, Databricks SQL, Snowflake and SQLite.
+# Type families across T-SQL, Databricks SQL and Snowflake.
 DATE_TYPES = {
     "date", "datetime", "datetime2", "smalldatetime", "datetimeoffset", "timestamp",
     "timestamp_ntz", "timestamp_ltz", "timestamp_tz", "time",

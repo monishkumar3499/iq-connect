@@ -28,9 +28,8 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from backend.shared.database import JSONDict, UTCDateTime, utcnow
 
-# Explicit constraint names. Without them each database invents its own, and a
-# later migration that drops or alters a constraint cannot name it portably
-# (SQLite's batch migrations need the names too).
+# Explicit constraint names, so a later migration that drops or alters a constraint can
+# name it.
 NAMING_CONVENTION = {
     "ix": "ix_%(column_0_label)s",
     "uq": "uq_%(table_name)s_%(column_0_N_name)s",
@@ -39,8 +38,7 @@ NAMING_CONVENTION = {
     "pk": "pk_%(table_name)s",
 }
 
-# SQLite only auto-increments INTEGER primary keys; BIGINT elsewhere.
-AutoIncrementId = BigInteger().with_variant(Integer, "sqlite")
+AutoIncrementId = BigInteger()
 
 
 class Base(DeclarativeBase):
@@ -100,6 +98,13 @@ class User(_Timestamps, Base):
 
 # ---------------------------------------------------------------------------
 # Platform logins and connections
+#
+# A *slot* says which part of which connection a sign-in, platform account or setup pick
+# belongs to: "<iq connection id>:warehouse" or "<iq connection id>:model". Each part owns
+# its own, so reconnecting or losing one never touches another connection or the other
+# part. "" is a person-wide sign-in (the Microsoft link made while signing in to IQ
+# Connect), which new parts may copy but never share.
+# ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 
 
@@ -115,7 +120,7 @@ class Credential(_Timestamps, Base):
     """
 
     __tablename__ = "credentials"
-    __table_args__ = (UniqueConstraint("user_id", "provider", "account"),)
+    __table_args__ = (UniqueConstraint("user_id", "provider", "account", "slot"),)
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(
@@ -123,6 +128,7 @@ class Credential(_Timestamps, Base):
     )
     provider: Mapped[str] = mapped_column(String(40))  # entra | snowflake | databricks
     account: Mapped[str] = mapped_column(String(500))  # tenant, account locator or workspace host
+    slot: Mapped[str] = mapped_column(String(80), default="", server_default="", index=True)
     ciphertext: Mapped[bytes] = mapped_column(LargeBinary)
     wrapped_key: Mapped[bytes] = mapped_column(LargeBinary)
     key_version: Mapped[str] = mapped_column(String(200))
@@ -149,7 +155,7 @@ class PlatformAccount(_Timestamps, Base):
     """
 
     __tablename__ = "platform_accounts"
-    __table_args__ = (UniqueConstraint("user_id", "platform", "address"),)
+    __table_args__ = (UniqueConstraint("user_id", "platform", "address", "slot"),)
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(
@@ -157,6 +163,7 @@ class PlatformAccount(_Timestamps, Base):
     )
     platform: Mapped[str] = mapped_column(String(40))
     address: Mapped[str] = mapped_column(String(300), default="")
+    slot: Mapped[str] = mapped_column(String(80), default="", server_default="", index=True)
     method: Mapped[str] = mapped_column(String(40))
     options: Mapped[dict[str, Any]] = mapped_column(JSONDict, default=dict)
     credential_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -194,11 +201,43 @@ class AppRegistration(_Timestamps, Base):
         ForeignKey("users.id", ondelete="SET NULL"))
 
 
+class IqConnection(_Timestamps, Base):
+    """
+    What "Add a new connection" creates: one data warehouse (on any platform), optionally
+    one Fabric semantic model, the instructions Claude gets, and its own MCP URL
+    (<PUBLIC_BASE_URL>/<warehouse platform>/mcp/<id>) -- one Claude custom connector each.
+    The warehouse and the model are DataConnection rows pointing here, each with its own
+    sign-in (credential slot) and status, so one can expire or be reconnected without
+    touching the other.
+    """
+
+    __tablename__ = "iq_connections"
+    __table_args__ = (UniqueConstraint("user_id", "name"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("orgs.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(100))
+    # The warehouse's platform: which container serves this connection's MCP URL.
+    warehouse_platform: Mapped[str | None] = mapped_column(String(40))
+    # On: Claude gets the IQ Connect defaults (core/dynamic_registry/instructions.py).
+    use_default_instructions: Mapped[bool] = mapped_column(Boolean, default=True,
+                                                           server_default="true")
+    system_prompt: Mapped[str] = mapped_column(Text, default="", server_default="")
+    tool_instructions: Mapped[str] = mapped_column(Text, default="", server_default="")
+    guardrails: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # Set when the person finished the setup (the MCP URL is then shown and usable).
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
 class DataConnection(_Timestamps, Base):
     """
-    A named, scoped connection a person created ("Sales warehouse"). Claude
-    names it in every tool call. Called DataConnection, not Connection, so it
-    is never confused with a database connection in code.
+    One data resource Claude can query by name: a SQL warehouse (scoped to a catalog and
+    schemas) or a Fabric semantic model -- the warehouse part or the semantic-model part
+    of an IqConnection. Called DataConnection, not Connection, so it is never confused
+    with a database connection in code.
     """
 
     __tablename__ = "connections"
@@ -214,6 +253,10 @@ class DataConnection(_Timestamps, Base):
     credential_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("credentials.id", ondelete="SET NULL"), index=True
     )
+    # The connection this resource belongs to (its warehouse or its semantic model).
+    iq_connection_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("iq_connections.id", ondelete="CASCADE"), index=True
+    )
     platform: Mapped[str] = mapped_column(String(40))  # fabric | databricks | snowflake
     name: Mapped[str] = mapped_column(String(100))
     custom_prompt: Mapped[str] = mapped_column(Text, default="")
@@ -222,7 +265,8 @@ class DataConnection(_Timestamps, Base):
     scope: Mapped[dict[str, Any]] = mapped_column(JSONDict, default=dict)
     # Per-connection options: Snowflake role/warehouse, row limit, ...
     settings: Mapped[dict[str, Any]] = mapped_column(JSONDict, default=dict)
-    status: Mapped[str] = mapped_column(String(20), default="active")  # active | needs_signin
+    # active | needs_signin | expired
+    status: Mapped[str] = mapped_column(String(20), default="active")
 
     user: Mapped[User] = relationship(back_populates="connections")
     credential: Mapped[Credential | None] = relationship()
@@ -242,13 +286,15 @@ class SetupItem(_Timestamps, Base):
     """
 
     __tablename__ = "setup_items"
-    __table_args__ = (UniqueConstraint("user_id", "platform", "workspace_id", "resource_key"),)
+    __table_args__ = (
+        UniqueConstraint("user_id", "platform", "workspace_id", "resource_key", "slot"),)
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
     platform: Mapped[str] = mapped_column(String(40))
+    slot: Mapped[str] = mapped_column(String(80), default="", server_default="", index=True)
     workspace_id: Mapped[str] = mapped_column(String(200))
     workspace_name: Mapped[str] = mapped_column(String(300), default="")
     kind: Mapped[str] = mapped_column(String(20))  # warehouse | semantic_model

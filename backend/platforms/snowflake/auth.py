@@ -36,7 +36,11 @@ import httpx
 from backend.core.auth.identity import SignInFailed
 from backend.core.auth.microsoft import AccessToken, LinkedAccount
 from backend.core.configuration.settings import Settings
-from backend.core.dynamic_registry.base import AdapterError, CredentialRejected
+from backend.core.dynamic_registry.base import (
+    AdapterError,
+    CredentialExpired,
+    CredentialRejected,
+)
 
 log = logging.getLogger(__name__)
 
@@ -131,7 +135,8 @@ class SnowflakeOAuth:
         except ValueError:
             body = {}
         if response.status_code != 200:
-            return {"error": body.get("error", f"http_{response.status_code}")}
+            return {"error": body.get("error", f"http_{response.status_code}"),
+                    "error_description": body.get("error_description", "")}
         return body
 
     # --- linking (browser round trip) -------------------------------------------
@@ -197,6 +202,8 @@ class SnowflakeOAuth:
             log.warning("Snowflake token exchange failed for %s: %s",
                         credential_id, body.get("error"))
             if body.get("error") in {"invalid_grant", "invalid_token", "invalid_client"}:
+                if "expire" in str(body.get("error_description", "")).lower():
+                    raise CredentialExpired("Snowflake says this sign-in has expired.")
                 raise CredentialRejected(
                     "Snowflake no longer accepts this sign-in (it expired or was revoked)."
                 )

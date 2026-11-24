@@ -22,6 +22,7 @@ from typing import Any
 import httpx
 
 from backend.core.configuration.settings import Settings
+from backend.shared.database import safe_url
 
 OK, FAIL, INFO = "  ok  ", " FAIL ", "  --  "
 
@@ -50,7 +51,10 @@ def check_config(settings: Settings) -> int:
     app = create_app(settings)
     state = app.state
     _line(INFO, "Public address", settings.public_base_url)
-    _line(INFO, "Connector URL for Claude", settings.mcp_url)
+    _line(INFO, "This service", f"{settings.mcp_platform or 'every platform'} on port "
+          f"{settings.port}")
+    _line(INFO, "Connection MCP URLs (one per connection)", f"{settings.mcp_url}/<connection id>")
+    _line(INFO, "Database", safe_url(settings.database_url))
     try:
         state.db.check()
         _line(OK, "Database reachable")

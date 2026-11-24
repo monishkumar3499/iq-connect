@@ -9,7 +9,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 
-# Local state (dev keys, sqlite scratch files, logs)
+# Local state (dev key files, the .env backup, logs)
 .local/
 
 # Web app (frontend/): installed packages and the build

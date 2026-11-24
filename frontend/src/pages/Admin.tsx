@@ -7,35 +7,24 @@ import { ArrowRight, CheckCircle2 } from "lucide-react";
 import { useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
+import { Field } from "@/components/form-field";
 import { LoadFailure, Loading, Notice, Page, PlatformMark, useSession } from "@/components/layout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { api, useAction, useApi } from "@/lib/api";
 
 /** Where to continue: the `next` the wizard passed (this site only), else the wizard. */
 function useNext() {
   const [search] = useSearchParams();
   const next = search.get("next") ?? "";
-  return next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") ? next : "/app/setup";
+  return next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") ? next : "/connection/new";
 }
 
 /** Back to where the person came from; before anyone can sign in, the entry page. */
 function useBack(next: string) {
   const session = useSession();
   return session.signedIn ? { to: next, label: "Back" } : { to: "/setup", label: "Back to sign-in" };
-}
-
-function Field({ id, label, hint, ...props }: { id: string; label: string; hint?: string } & React.ComponentProps<typeof Input>) {
-  return (
-    <div className="grid gap-2">
-      <Label htmlFor={id}>{label}</Label>
-      <Input id={id} autoComplete="off" spellCheck={false} {...props} />
-      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
-    </div>
-  );
 }
 
 function SetupCode({ value, onChange }: { value: string; onChange: (value: string) => void }) {
@@ -53,7 +42,7 @@ function SetupCode({ value, onChange }: { value: string; onChange: (value: strin
 
 function Connected({ chips, onContinue, inSettings }: { chips: string[]; onContinue: () => void; inSettings: boolean }) {
   return (
-    <Card className="mb-6 max-w-3xl">
+    <Card className="mb-6">
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant="success">
           <CheckCircle2 /> Connected
@@ -106,18 +95,20 @@ export function MicrosoftSetup() {
         />
       )}
       {data && data.status?.source !== "settings" && (
-        <Card className="max-w-3xl">
+        <Card>
           <div className="flex items-center gap-3">
             <PlatformMark platform="fabric" />
             <h2 className="text-lg font-bold">{data.status ? "Replace the app registration" : "Your Entra app"}</h2>
           </div>
           <Notice error={action.error} />
           <form onSubmit={save} className="grid gap-5">
-            <Field id="client_id" label="Application (client) ID" required value={form.clientId} onChange={set("clientId")} placeholder="11111111-2222-3333-4444-555555555555" />
-            <Field id="secret" label="Client secret value" type="password" required autoComplete="new-password" value={form.clientSecret} onChange={set("clientSecret")} />
-            <Field id="tenant" label="Directory (tenant) ID — optional" value={form.tenant} onChange={set("tenant")} hint="Only for a single-tenant app. Empty: people from any company can sign in (the app must be multi-tenant)." />
-            {data.needsCode && <SetupCode value={form.setupCode} onChange={(setupCode) => setForm({ ...form, setupCode })} />}
-            <Button size="lg" type="submit" disabled={action.busy}>
+            <div className="grid gap-5 @3xl:grid-cols-2">
+              <Field id="client_id" label="Application (client) ID" required value={form.clientId} onChange={set("clientId")} placeholder="11111111-2222-3333-4444-555555555555" />
+              <Field id="secret" label="Client secret value" type="password" required autoComplete="new-password" value={form.clientSecret} onChange={set("clientSecret")} />
+              <Field id="tenant" label="Directory (tenant) ID — optional" value={form.tenant} onChange={set("tenant")} hint="Only for a single-tenant app. Empty: people from any company can sign in (the app must be multi-tenant)." />
+              {data.needsCode && <SetupCode value={form.setupCode} onChange={(setupCode) => setForm({ ...form, setupCode })} />}
+            </div>
+            <Button size="lg" type="submit" disabled={action.busy} className="@3xl:justify-self-start">
               Save and continue
             </Button>
           </form>

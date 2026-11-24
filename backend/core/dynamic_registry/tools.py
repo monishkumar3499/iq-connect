@@ -18,11 +18,12 @@ from mcp_types import ToolAnnotations
 from pydantic import Field
 
 from backend import __version__
-from backend.core.auth.mcp_gate import current_caller
+from backend.core.auth.mcp_gate import CALLER, current_caller
 from backend.core.configuration.settings import Settings
 from backend.core.connection_manager import connections
 from backend.core.dynamic_registry import analysis, render
 from backend.core.dynamic_registry.base import AdapterError, ConnectionContext, PlatformAdapter
+from backend.core.dynamic_registry.instructions import DEFAULT_INSTRUCTIONS
 from backend.core.dynamic_registry.pipeline import Outcome, Pipeline
 from backend.core.dynamic_registry.registry import UnknownPlatform
 from backend.core.dynamic_registry.render import QueryHandles
@@ -36,16 +37,7 @@ from backend.core.security.policy import (
 from backend.platforms.fabric.auth import POWERBI_SCOPE
 from backend.shared.models import User
 
-INSTRUCTIONS = """\
-IQ Connect queries the person's own data connections (Microsoft Fabric, Databricks,
-Snowflake), read-only and limited to the scope they chose for each connection.
-Start with list_connections: it gives each connection's name, SQL dialect, scope and the
-person's own notes for it -- follow those notes. Then call data_map once for the whole
-structure (tables, keys, joins, modelling pattern), profile_tables on the tables you will
-aggregate (grain, fan-out, NULL keys), and run_query in that connection's dialect -- batch
-related statements in one call. Only SELECT queries run; anything else is refused with
-the reason. A long Databricks or Snowflake query may come back still running with a query
-id: fetch it with get_query_result."""
+INSTRUCTIONS = DEFAULT_INSTRUCTIONS
 
 # Tools answer in text only (structured_output=False on each): with structured
 # output on, the SDK sends every answer twice, doubling what lands in Claude's
@@ -116,6 +108,7 @@ def build_mcp_server(settings: Settings, pipeline: Pipeline,
         instructions=INSTRUCTIONS,
         log_level=settings.log_level.upper(),
     )
+    _per_connection_instructions(server)
 
     @server.tool(annotations=READ_ONLY, structured_output=False)
     async def list_connections() -> str:
@@ -125,7 +118,9 @@ def build_mcp_server(settings: Settings, pipeline: Pipeline,
 
         def load() -> tuple[list[tuple[ConnectionContext, str, str]], str]:
             with pipeline.db.session() as session:
-                rows = connections.list_for_user(session, caller.user_id)
+                # The connection Claude came in through: its warehouse and semantic model.
+                rows = [r for r in connections.list_for_user(session, caller.user_id)
+                        if r.iq_connection_id == caller.connection_id]
                 user = session.get(User, caller.user_id)
                 return ([(connections.context_of(r), r.custom_prompt, r.status) for r in rows],
                         user.instructions if user else "")
@@ -133,8 +128,9 @@ def build_mcp_server(settings: Settings, pipeline: Pipeline,
         found, instructions = await asyncio.to_thread(load)
         await pipeline.audit_simple("list_connections", "ok", started)
         if not found:
-            return _instructions(instructions, "You have no data connections yet. Add one in "
-                                 "the IQ settings app, then ask again.")
+            return _instructions(instructions, "This connection has no connected warehouse "
+                                 "or semantic model right now. Reconnect it in IQ Connect, "
+                                 "then ask again.")
         lines = []
         for ctx, prompt, status in found:
             try:
@@ -143,7 +139,9 @@ def build_mcp_server(settings: Settings, pipeline: Pipeline,
             except UnknownPlatform:
                 kind = f"{ctx.platform} (not available on this server)"
             line = f"- {ctx.name}: {kind}. Scope: {_scope_text(ctx)}."
-            if status != "active":
+            if status == "expired":
+                line += " Its sign-in expired: reconnect it in IQ Connect before use."
+            elif status != "active":
                 line += " Needs sign-in again before use."
             if prompt.strip():
                 line += f" Notes: {prompt.strip()}"
@@ -501,6 +499,30 @@ def build_mcp_server(settings: Settings, pipeline: Pipeline,
         return _with_notes(first, body) if first else body
 
     return server
+
+
+def _per_connection_instructions(server: MCPServer) -> None:
+    """
+    What `initialize` (and `server/discover`) tell Claude: on a connection's own MCP URL that
+    connection's instructions (the gate put them on the caller), else the defaults. The SDK
+    reads `instructions` off its low-level server for every stateless request, so a property
+    that looks at the current caller gives each connection its own text without one server
+    per connection.
+    """
+    low = server._lowlevel_server
+    static = low.instructions
+
+    class _PerConnection(type(low)):  # type: ignore[misc, valid-type]
+        @property
+        def instructions(self) -> str | None:  # type: ignore[override]
+            caller = CALLER.get()
+            return caller.instructions if caller is not None and caller.instructions else static
+
+        @instructions.setter
+        def instructions(self, value: str | None) -> None:
+            pass  # set once by the SDK's constructor; the property above decides
+
+    low.__class__ = _PerConnection
 
 
 def _needs_models(adapter) -> None:

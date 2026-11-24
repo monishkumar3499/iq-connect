@@ -16,3 +16,5 @@ README.md
 src/
 docker-compose.yml
 **/__pycache__/
+
+deploy/

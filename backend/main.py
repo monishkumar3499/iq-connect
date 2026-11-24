@@ -27,7 +27,7 @@ from backend.core import web
 from backend.core.auth import sign_in as identity_routes
 from backend.core.auth.browser_sessions import BrowserSessions
 from backend.core.auth.identity import make_identity_provider
-from backend.core.auth.mcp_gate import McpGate
+from backend.core.auth.mcp_gate import ConnectionRefused, McpGate
 from backend.core.auth.microsoft import EntraTokens
 from backend.core.auth.oauth import authorize, clients, metadata, token
 from backend.core.auth.oauth.common import OAuthError, oauth_error_response
@@ -35,6 +35,7 @@ from backend.core.configuration import health as ops
 from backend.core.configuration.app_registrations import MicrosoftApps, setup_code
 from backend.core.configuration.observability import RequestTraceMiddleware, configure_logging
 from backend.core.configuration.settings import Settings, get_settings
+from backend.core.connection_manager import iq_connections
 from backend.core.connection_manager import platform_sign_in as credential_routes
 from backend.core.dynamic_registry.pipeline import Pipeline
 from backend.core.dynamic_registry.pools import PlatformPools
@@ -87,6 +88,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     entra = EntraTokens(settings, microsoft)
     # Every platform folder under backend/platforms: its adapter and its token providers.
     platforms = Platforms(settings)
+    keys = [p.key for p in platforms.plugins()]
+    if settings.mcp_platform and settings.mcp_platform not in keys:
+        raise RuntimeError(f"MCP_PLATFORM={settings.mcp_platform} is not a platform of this "
+                           f"server ({', '.join(keys)})")
     pipeline = Pipeline(
         db=database, secrets=secret_box, registry=platforms.registry,
         pools=pools, timeout_seconds=settings.query_timeout_seconds, entra=entra,
@@ -151,13 +156,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.include_router(module.router)
     web.install(app)
 
+    def load_connection(user_id, connection_id) -> str:
+        """A connection's own MCP URL: the person's, finished, and served by this copy."""
+        with database.session() as session:
+            try:
+                row = iq_connections.owned(session, user_id, connection_id)
+            except iq_connections.ConnectionNotFound:
+                raise ConnectionRefused("No such connection for this account.") from None
+            if row.completed_at is None:
+                raise ConnectionRefused("This connection's setup isn't finished. Finish it in "
+                                        "IQ Connect, then connect again.", 409)
+            if settings.mcp_platform and row.warehouse_platform != settings.mcp_platform:
+                raise ConnectionRefused("This connection is served at "
+                                        f"{iq_connections.mcp_url(settings, row)}.")
+            return iq_connections.instructions_for(row)
+
     gate = McpGate(
         mcp_server.session_manager.handle_request,
         access_tokens,
         audience=settings.mcp_url,
-        metadata_url=f"{settings.public_base_url}/.well-known/oauth-protected-resource/mcp",
+        metadata_url=metadata.resource_metadata_url(settings),
+        load_connection=load_connection,
     )
-    app.router.routes.append(Route("/mcp", endpoint=gate, methods=["GET", "POST", "DELETE"]))
+    # Claude comes in only through a connection's own URL: <base>/<platform>/mcp/<id>.
+    app.router.routes.append(Route(settings.mcp_path + "/{connection_id}", endpoint=gate,
+                                   methods=["GET", "POST", "DELETE"]))
 
     async def database_reachable() -> None:
         await asyncio.to_thread(database.check)
@@ -170,8 +193,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ops.add_readiness_check(app, "keys", keys_usable)
 
     log.info(
-        "IQ Connect %s ready (APP_ENV=%s). Connector URL: %s. Database: %s",
-        __version__, settings.app_env, settings.mcp_url, safe_url(settings.database_url),
+        "IQ Connect %s ready (APP_ENV=%s, serving %s on port %s). Connection URLs: "
+        "%s/<connection id>. Database: %s", __version__, settings.app_env,
+        f"{settings.mcp_platform} connections" if settings.mcp_platform else "every connection",
+        settings.port, settings.mcp_url, safe_url(settings.database_url),
     )
     _announce_microsoft_setup(settings, microsoft, app.state.setup_code)
     return app

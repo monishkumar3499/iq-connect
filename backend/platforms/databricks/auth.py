@@ -1,10 +1,15 @@
 """
-How Databricks is signed in to. Each person brings their own workspace; two methods:
+How Databricks is signed in to. Each person brings their own workspace; three methods, in
+the order the setup offers them:
 
   sso               Their Microsoft account (Azure Databricks only, the default): a token
                     for Azure Databricks' own resource from their Microsoft link. Needs the
                     delegated permission AzureDatabricks -> user_impersonation on the
                     Microsoft app.
+  pat               A personal access token the person created in their workspace (owner's
+                    decision, 2026-11-16). Checked against the workspace when entered, stored
+                    envelope-encrypted, never shown again, sent only to that workspace. It
+                    works until it expires or is revoked; then the person enters a new one.
   databricks_oauth  Databricks' own OAuth (user-to-machine, any cloud): the person signs in
                     on their workspace's page (`<host>/oidc/v1/authorize`, code + PKCE). The
                     OAuth app is an "App connection" in their Databricks account console
@@ -37,12 +42,19 @@ import httpx
 from backend.core.auth.identity import SignInFailed
 from backend.core.auth.microsoft import AccessToken, LinkedAccount
 from backend.core.configuration.settings import Settings
-from backend.core.dynamic_registry.base import AdapterError, CredentialRejected
+from backend.core.dynamic_registry.base import (
+    AdapterError,
+    CredentialExpired,
+    CredentialRejected,
+)
 
 log = logging.getLogger(__name__)
 
 SSO = "sso"
+PAT = "pat"
 DATABRICKS_OAUTH = "databricks_oauth"
+# Credential.provider of a personal access token.
+PAT_PROVIDER = "databricks_pat"
 SCOPES = "all-apis offline_access"
 TOKEN_SCOPE = "all-apis"
 # Azure Databricks accepts a Microsoft (Entra) token for its own resource id.
@@ -107,6 +119,45 @@ def check_workspace(http: httpx.Client, host: str, client_id: str = "",
                                  "the App connection in the Databricks account console.")
 
 
+def check_token(http: httpx.Client, host: str, token: str) -> str:
+    """The username a personal access token signs in as on `host`, or DatabricksRejected."""
+    token = token.strip()
+    if not token or any(c.isspace() for c in token) or len(token) > 4096:
+        raise DatabricksRejected("Paste the personal access token exactly as Databricks "
+                                 "showed it.")
+    try:
+        answer = http.get(f"{host}/api/2.0/preview/scim/v2/Me",
+                          headers={"Authorization": f"Bearer {token}"})
+    except httpx.HTTPError:
+        raise DatabricksRejected("Couldn't reach the workspace to check the token. Try "
+                                 "again.") from None
+    if answer.status_code in (401, 403):
+        raise DatabricksRejected("Databricks doesn't accept that token for this workspace "
+                                 "(wrong workspace, expired or revoked).")
+    if answer.status_code != 200:
+        raise DatabricksRejected(f"Databricks answered {answer.status_code} when checking the "
+                                 "token. Try again.")
+    try:
+        return str(answer.json().get("userName", ""))
+    except ValueError:
+        raise DatabricksRejected("That doesn't look like a Databricks workspace.") from None
+
+
+class DatabricksTokens:
+    """Personal access tokens: the stored token is the access token, nothing to exchange."""
+
+    def ready(self) -> bool:
+        return True
+
+    def access_token(self, *, credential_id: str, version: int, scope: str = TOKEN_SCOPE,
+                     refresh_token: str = "", secret: dict[str, Any] | None = None
+                     ) -> AccessToken:
+        token = str((secret or {}).get("token", ""))
+        if not token:
+            raise CredentialRejected("This Databricks access token is missing. Enter a new one.")
+        return AccessToken(token, None)
+
+
 def _challenge(verifier: str) -> str:
     digest = hashlib.sha256(verifier.encode()).digest()
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
@@ -150,7 +201,8 @@ class DatabricksOAuth:
         except ValueError:
             body = {}
         if response.status_code != 200:
-            return {"error": body.get("error", f"http_{response.status_code}")}
+            return {"error": body.get("error", f"http_{response.status_code}"),
+                    "error_description": body.get("error_description", "")}
         return body
 
     # --- linking (browser round trip) -------------------------------------------
@@ -220,6 +272,8 @@ class DatabricksOAuth:
             log.warning("Databricks token exchange failed for %s: %s",
                         credential_id, body.get("error"))
             if body.get("error") in {"invalid_grant", "invalid_token", "invalid_client"}:
+                if "expire" in str(body.get("error_description", "")).lower():
+                    raise CredentialExpired("Databricks says this sign-in has expired.")
                 raise CredentialRejected(
                     "Databricks no longer accepts this sign-in (it expired or was revoked)."
                 )

@@ -63,14 +63,14 @@ class SnowflakeSetup(AccountPlatformSetup):
             return None
         if settings.snowflake_entra_scope and not settings.snowflake_configured:
             scope, role = entra_scope(settings.snowflake_entra_scope)
-            if linked_account(self.state.db, self.user_id, "entra") is None:
+            if linked_account(self.state.db, self.user_id, "entra", self.slot) is None:
                 return None
             return AccountInfo(None, self.key, settings.snowflake_account, SSO,
-                               {"entra_scope": scope, "role": role})
+                               {"entra_scope": scope, "role": role}, slot=self.slot)
         if settings.snowflake_configured and linked_account(
-                self.state.db, self.user_id, "snowflake") is not None:
+                self.state.db, self.user_id, "snowflake", self.slot) is not None:
             return AccountInfo(None, self.key, settings.snowflake_account, SNOWFLAKE_OAUTH,
-                               {"role": settings.snowflake_role})
+                               {"role": settings.snowflake_role}, slot=self.slot)
         return None
 
     def methods(self) -> list[Method]:
@@ -132,11 +132,11 @@ class SnowflakeSetup(AccountPlatformSetup):
         if chosen.key == SSO:
             account_ref = self.keep(address=account, method=SSO,
                                     options={"entra_scope": scope, "role": role},
-                                    credential_id=linked_account(self.state.db, self.user_id,
-                                                                 "entra"))
+                                    credential_id=self.microsoft())
             # Always through Microsoft: the person consents to this role's scope there.
             return "/auth/platform/entra/start?" + urlencode(
-                {"next": target, "platform": self.key, "account": str(account_ref)})
+                {"next": target, "platform": self.key, "account": str(account_ref),
+                 "slot": self.slot})
         secret: dict[str, Any] = {"account": account, "role": role}
         if server_app:
             secret["server_app"] = True
@@ -147,7 +147,8 @@ class SnowflakeSetup(AccountPlatformSetup):
             if user is None:
                 raise SetupProblem("Sign in again.")
             credential_id = save_secret(session, self.state.secrets, user=user,
-                                        provider="snowflake", account=account, secret=secret).id
+                                        provider="snowflake", account=account, secret=secret,
+                                        slot=self.slot).id
         account_ref = self.keep(address=account, method=SNOWFLAKE_OAUTH, options={"role": role},
                                 credential_id=credential_id)
         return "/auth/platform/snowflake/start?" + urlencode(

@@ -51,51 +51,88 @@ running service and `python -m backend.main check-connections` ([15](#15-running
 | Any company may sign in (multi-tenant Entra, no tenant pinning, admins from `ADMIN_EMAILS`), 2026-11-11 | Offline only. **Never signed in against a real tenant yet** |
 | Sign-in choice per platform (2026-11-11): Fabric SSO or service principal; Databricks SSO (Azure) or Databricks OAuth; Snowflake SSO (External OAuth) or Snowflake OAuth; each person's own workspace / account | Offline only (temporary tests with fake Microsoft / Databricks / Snowflake). **Never run against a real Fabric, Databricks or Snowflake account** |
 | Web app: React + shadcn (`frontend/`), new Sign in step (2026-11-11) | Built, type-checked and linted; earlier screens rendered in headless Edge (2026-10-28). The Sign in step has not been looked at in a browser yet |
-| Docker image + `docker-compose.yml` (PostgreSQL + the service on :8000) | **Image built and run with PostgreSQL 17 in WSL (2026-11-12)**: migrations created all 13 tables, `/healthz` + `/readyz` ok, `/mcp` 401 without a token, `check-config` reached Microsoft sign-in, Fabric and Power BI from the container, ODBC Driver 18 present. `docker compose` itself not run yet (the Compose plugin isn't installed in WSL) |
-| PostgreSQL | Migrations verified on PostgreSQL 17 (2026-10-28); real traffic never run |
+| One container per platform behind a gateway (2026-11-16): `docker-compose.yml` = nginx gateway + fabric :8000 + databricks :8001 + snowflake :8002 + PostgreSQL 17, Python 3.13 image | **End-to-end compose run verified (2026-11-16, WSL, Docker 29.1.3)**: all services healthy; through the gateway, for each of the three connectors: 401 + discovery, DCR, authorize, dev sign-in, approve, token, MCP initialize / tools/list / list_connections (45 of 45 checks). A Databricks token is refused at `/fabric/mcp`; each connector refuses the other platforms' connections and sends their own to their adapter; semantic model tools only on Fabric; Fabric stopped -> web app served by :8001/:8002 and Databricks/Snowflake unaffected, then found again after restart; migrations on PostgreSQL with a password containing `@ : / # space`; pgAdmin-style connection from Windows; `check-config` reached Microsoft, Fabric and Power BI from the container. **Not run: real Microsoft SSO and real platform queries** (need the owner's Microsoft app and sign-in) |
+| **Connections redesign (2026-11-19)**: each connection = one warehouse + optional Fabric semantic model + its own instructions + its own MCP URL; sign-ins, platform accounts and picks owned per connection part; per-connection `initialize` instructions; migration `7c1d2e3f4a5b` | **End-to-end compose run verified (2026-11-19)**: 35 of 35 checks through the gateway -- create, setup API scoped to a connection part (and refused for another person / without a connection), instructions, finish -> `/<platform>/mcp/<id>`, Claude's discovery + DCR + authorize + Connect + token for that URL, `initialize` returns that connection's instructions + the mandatory rules, tools see only that connection (incl. its Fabric model on the Databricks container), tokens refused at other connections' URLs, incomplete / other person's connections refused at Allow, independent statuses (expired model, active warehouse), remove part, delete (URL stops at once). The earlier person-wide connector test still passes (36 of 36). The migration was run first on a copy of the owner's database (the existing Databricks connection became a finished connection with its PAT moved into its slot), then on the real one. **Not run: real platform sign-ins / queries, real Claude, the new screens in a browser** |
+| PostgreSQL | Migrations verified on PostgreSQL 17 (2026-10-28, again 2026-11-19); real traffic never run |
 | Cloud key store (Key Vault / AWS KMS) | Not built; local key files on the `/data` volume |
 
 ## 2. Quick start
 
-Two ways to run it. Docker Compose is the one that matches deployment.
+Two ways to run it. Docker Compose is the one that matches deployment (and what the dev
+team uses).
 
-### 2.1 Docker Compose (PostgreSQL + IQ Connect on http://localhost:8000)
+### 2.1 Docker Compose: the whole deployment on one machine
 
-Docker runs inside WSL (Ubuntu) on this PC. Once, in an **Ubuntu (WSL)** terminal, install
-the Compose plugin (Ubuntu's package):
+```
+http://localhost  ->  gateway (nginx :80)  ->  /fabric/mcp/<id>     fabric      :8000 (+ web app)
+                                              /databricks/mcp/<id> databricks  :8001
+                                              /snowflake/mcp/<id>  snowflake   :8002
+                      (<id> = a connection: each connection has its own MCP URL)
+                      PostgreSQL 17 (localhost:5432, for pgAdmin)
+```
+
+1. Settings, once, in **PowerShell** in the project folder:
+   ```powershell
+   copy .env.example .env
+   ```
+   In `.env` set at least `PUBLIC_BASE_URL=http://localhost` and `POSTGRES_PASSWORD=...`
+   (plus `POSTGRES_USER` / `POSTGRES_DB` if you want other names). For real Microsoft sign-in
+   also `SSO_PROVIDER=entra`, `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET`, `ADMIN_EMAILS`, and
+   register the redirect URIs `http://localhost/auth/callback/entra` and
+   `http://localhost/auth/platform/entra/callback` on the Microsoft app.
+2. The Compose plugin, once, in an **Ubuntu (WSL)** terminal (Docker Desktop already has it):
+   ```bash
+   sudo apt-get update && sudo apt-get install -y docker-compose-v2
+   ```
+3. Start everything, in the **Ubuntu (WSL)** terminal:
+   ```bash
+   cd /mnt/c/Users/MonishKumar/Desktop/intelligent_query && docker compose up --build -d --wait
+   ```
+   It ends when every service is healthy. `docker compose ps` should list `db`, `fabric`,
+   `databricks`, `snowflake` and `gateway` as `healthy` and `iq-init` as `Exited (0)` (it
+   creates the key files and migrates the database once per start).
+4. Open http://localhost/setup. Health per service: http://localhost/health/fabric,
+   `/health/databricks`, `/health/snowflake` (`{"status":"ready",...}`).
+
+Useful commands (Ubuntu terminal, project folder):
 ```bash
-sudo apt-get update && sudo apt-get install -y docker-compose-v2
+docker compose logs -f databricks
 ```
-Copy the settings once, in **PowerShell** in the project folder, then fill in `.env`
-(at least `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET`, `SSO_PROVIDER=entra` for real sign-in):
-```powershell
-copy .env.example .env
-```
-Start everything, in the **Ubuntu (WSL)** terminal:
 ```bash
-cd /mnt/c/Users/MonishKumar/Desktop/intelligent_query && docker compose up --build
+docker compose exec fabric python -m backend.main check-config
 ```
-Expect `IQ Connect ... ready` and `Uvicorn running on http://0.0.0.0:8000`. Then open
-http://localhost:8000/healthz (`{"status":"ok"}`) and http://localhost:8000/setup. Stop with
-Ctrl+C; `docker compose down` removes the containers (the `pgdata` and `iqdata` volumes --
-database and key files -- stay).
-
-Check the configuration and that Microsoft, Fabric, Databricks and Snowflake are reachable
-(prints no secrets):
 ```bash
-docker compose exec iq-connect python -m backend.main check-config
+docker compose exec fabric python -m backend.main check-connections you@company.com
 ```
+```bash
+docker compose down
+```
+`down` keeps the database and keys (volumes `postgres-data`, `iq-keys`); `down -v` deletes them.
 
-### 2.2 Without Docker (Windows, PowerShell, SQLite)
+**WSL without Docker Desktop:** WSL shuts Ubuntu down shortly after its last window closes,
+and Docker and every container with it. Keep an Ubuntu window open while testing (the
+containers come back by themselves when Ubuntu starts again).
 
-The virtual environment is `.venv` (Python 3.14; the code stays 3.12-compatible).
+**pgAdmin:** register a server with host `localhost`, port `5432` (`POSTGRES_PUBLISH_PORT`),
+and `POSTGRES_USER` / `POSTGRES_PASSWORD` from `.env`. PostgreSQL keeps the password its volume
+was first created with: change it later with `ALTER USER` (or `docker compose down -v`).
+
+### 2.2 Without Docker (Windows, PowerShell)
+
+Python 3.13 (the Docker image and AWS use 3.13). Create the virtual environment with 3.13,
+for example `uv venv --python 3.13 .venv` (after `uv python install 3.13`).
+PostgreSQL is the only database: start just the compose database (Ubuntu terminal,
+`docker compose up -d db`) and the process reaches it on `localhost:5432` with the
+`POSTGRES_*` values from `.env`. One process serves every platform on
+`http://localhost:8000/mcp/<connection id>` (`MCP_PLATFORM` empty); set `PUBLIC_BASE_URL=http://localhost:8000`
+for that process.
 ```powershell
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 ```powershell
 .venv\Scripts\python.exe -m backend.main migrate
 ```
-That creates (or upgrades) the database -- by default the SQLite file `.local\iq.db`.
+That creates (or upgrades) the tables in PostgreSQL.
 Build the web app once (and again after changing anything in `frontend\`), in `frontend`:
 ```powershell
 npm install
@@ -242,10 +279,12 @@ cabinet and runs the query **as them**. Everything goes in the log book.
 5. **Envelope encryption**, Key Vault later ([8.2](#82-encrypting-stored-secrets)).
 6. **Read-only, scoped, layered** ([8.1](#81-layers)). A change that lets a previously refused
    query through is a regression.
-7. **Python 3.14**, all dependencies (including pytest and ruff) pinned in one
-   `requirements.txt` (verified to install from wheels on 3.14 and 3.12). The web app is React +
+7. **Python 3.13** everywhere (the Docker image, AWS, developers' venvs; owner's decision
+   2026-11-16), all dependencies pinned in one `requirements.txt` (installs from wheels on
+   3.13 -- verified in the image build, 2026-11-16). The web app is React +
    TypeScript in `frontend/`, built with Vite and served by the same FastAPI service.
-8. **Database:** SQLite for now (owner's choice), any database later via `DATABASE_URL`.
+8. **Database:** PostgreSQL only (owner's decision, 2026-11-16): PostgreSQL 17 in docker compose,
+   Amazon RDS in production, from the `POSTGRES_*` settings. SQLite support was removed.
 
 ### 4.3 Every tool call: the five-step pipeline (`core/dynamic_registry/pipeline.py`)
 1. **Who** -- the caller verified by the `/mcp` gate (never a tool argument).
@@ -371,21 +410,21 @@ database.
   then 4 on very wide monitors), always evenly spread. Cards in a row are equal height with their actions on one line at the
   bottom. The setup steps have a side rail on wide screens (the steps, and *Who is connecting*:
   the IQ Connect account next to the platform account, flagged when they differ) and a compact
-  "Step n of 6" bar elsewhere.
+  step bar elsewhere.
 - **Colours:** every colour is a token in `src/index.css` (`--nav-*` for the violet
   navigation). Light only, on purpose (no dark mode; decided 2026-10-28). Confirmations appear as
   small toasts at the bottom right; lists show skeleton cards while loading.
-- **Inside Claude's sign-in** a dark ribbon says Claude is waiting and links back to its request;
-  the sidebar links keep `flow`. Signed out, `/app/...` goes to `/setup` (with a `flow`, to
-  `/connect`), except the one-time server setup pages.
-- **First arrival:** the sign-in button lands on `/app?welcome=1`; with no connections yet that
-  goes straight to Add a new connection. Opened from the sidebar (`/app`), My connections always
-  shows, with an empty state when there is nothing yet.
-- **My connections (`/app`):** connection details only (no add button, by design). Totals at the
-  top, a filter (All / Data warehouses / Semantic models) and search; each card shows the
-  platform, workspace, **the account it signs in as**, scope, schemas and notes, and an **Edit**
-  button that opens the connection's dialog: its details, **name and notes**, **Limit schemas**,
-  Test and Delete (asked twice). Claude reads all of it from the database on its next call.
+- **Signing in** always lands on My connections (`/app`), also with nothing connected yet (an
+  empty state with *Add a new connection*). Signed out, `/app/...` and `/connection/...` go to
+  `/setup` (with a Claude `flow`, to `/connect`), except the one-time server setup pages.
+- **My connections (`/app`):** one card per connection ([5.2](#52-connections-screens-frontendsrcpagesconnectiontsx-setuptsx-signintsx-api-corewebiq_connectionspy-corewebsetuppy-engine-coreconnection_manager)):
+  name and id, the warehouse (platform, workspace, warehouse) and the semantic model, each with
+  its own status, the instructions mode (defaults / customised), the MCP URL with Copy (once
+  finished), and **Edit** (the connection's page), **Reconnect** (the warehouse's sign-in),
+  **Delete** (asked twice). Each acts on that connection only.
+- **A resource's dialog** (on the connection's page, *Notes, schemas, test*): its details,
+  **name and notes**, **Limit schemas**, Test and Delete. Claude reads all of it from the
+  database on its next call.
 - **Limit schemas works on every platform and every warehouse connection** (Fabric, Databricks,
   Snowflake), however it was made: `GET/PUT /api/connections/{id}/schemas` lists the
   schemas again **as the person** through the platform's setup driver
@@ -405,93 +444,73 @@ database.
   *Allow and return to Claude*, Cancel, *+ Add more data first*; with no data yet, *Add a new
   connection* or *Allow without data for now*.
 
-### 5.2 The guided setup (screens `frontend/src/pages/Setup.tsx` + `Finish.tsx`, API `core/web/setup.py`, engine `core/connection_manager/`)
+### 5.2 Connections (screens `frontend/src/pages/Connection.tsx`, `Setup.tsx`, `SignIn.tsx`; API `core/web/iq_connections.py`, `core/web/setup.py`; engine `core/connection_manager/`)
 
-**Add a new connection** in the sidebar: **Platform -> Sign in -> Workspace -> Warehouses ->
-Semantic models -> Review -> Instructions -> Back to Claude.** Two ways in, both after **Sign in
-with Microsoft**: Claude's Connect (`/connect`), or the sidebar. The OAuth request waits in its
-`OAuthFlow` row; only its id travels as `flow`.
+**What a connection is** (owner's design, 2026-11-19). *Add a new connection* creates an
+`IqConnection` with its own id at once and opens `/connection/<id>/setup`. A connection has:
 
-**One platform for warehouses.** A person's data warehouses all live on one platform; semantic
-models always come from Fabric. So the possible setups are *warehouses on X + models on Fabric*
-or *both on Fabric*. Once the person has a warehouse connection, step 1 skips itself
-(`/api/setup/platforms` answers `warehousePlatform`) and adding more starts at that platform's
-workspaces, then warehouses. This is a rule of the screens; the API does not refuse a second
-platform (see [20](#20-known-gaps-backlog-and-open-decisions)).
+```
+Connection <id>  (iq_connections)
+ ├─ warehouse part   required: one SQL warehouse on Fabric, Databricks or Snowflake
+ ├─ semantic model   optional: one Fabric semantic model, whatever the warehouse platform
+ ├─ instructions     system prompt, tool instructions, guardrails (defaults on)
+ └─ MCP URL          <PUBLIC_BASE_URL>/<warehouse platform>/mcp/<id>  (after Finish)
+```
 
-**Back on every step**, to the step before it, worked out from the data rather than browser
-history (which holds the Microsoft pages). The first step has no Back link (My connections is in
-the sidebar), except inside Claude's sign-in, where it goes back to Claude's request;
-workspaces -> platforms (none once the platform is settled); warehouses ->
-workspaces, or past them when there is only one (`workspace.only` in the API); the question ->
-the warehouses; models -> their workspaces or the question; review -> the question; instructions
--> review; done -> instructions.
+**Each part is independent (its *slot*).** A part's sign-in (credential), platform account
+(workspace / Snowflake account + method), setup pick and resulting resource
+(`connections` row) all carry the slot `<id>:warehouse` or `<id>:model`. Reconnecting, an
+expired sign-in or removing one part never touches the other part or another connection. An
+existing Microsoft sign-in (from signing in to IQ Connect, or another connection) is **copied**
+into a new part (`credentials.adopt_microsoft`), never shared, so the two can later diverge.
+Other sign-ins (PAT, OAuth apps, service principals) are entered per part.
 
-**Which account is this?** Every connected resource shows the account it signs in as (the linked
-platform login's username): on the warehouse and model cards, the review, the done page, My
-connections and Claude's Connect page (`account` on setup items and connections, from
-`core/connection_manager/credentials.py::linked_usernames`). People use the same company account for IQ Connect
-and the platforms, so seeing both side by side avoids confusion.
+**The flow:**
 
-| Step | Route | What happens |
+| Screen | Route | What happens |
 |---|---|---|
-| 0 Welcome | `GET /setup`, `/app/setup/welcome` | What IQ Connect is and **Sign in with Microsoft** -> My connections (or Claude's request) |
-| 1 Platform | `GET /app/setup` | Tiles with each product's mark: Fabric, Databricks, Snowflake (each available once its server settings are there; otherwise always offered; each method says when it needs the Microsoft app). **Skipped** once the person has a warehouse: straight to that platform |
-| 2 Sign in | `GET /app/setup/{platform}/sign-in` | How to sign in to the platform ([5.5](#55-the-sign-in-step-each-persons-own-sign-in)): Microsoft SSO (default) or the platform's alternative, with the person's own workspace / account. Not signed in to IQ Connect -> `/auth/login?platform=...`; with **Microsoft SSO** that one sign-in can already grant Fabric or Azure Databricks. No email/password form of ours, no stored password or personal access token |
-| 3 Workspace | `GET /app/setup/{platform}` | Fabric: the person's workspaces as tiles (one -> skipped). Databricks / Snowflake: the person's own workspaces / accounts, with *Add another*. Nothing signed in yet -> the Sign in step |
-| 4 Warehouses | `GET/POST /app/setup/{platform}/ws/{id}/warehouses` | Tick any number, press **Connect selected**. Each row shows its own status: green *Connected* (with its schemas and **Limit schemas**, a dialog), *In progress* (the screen re-checks every 2 s), or *Failed* with the reason and **Retry** / **Remove**. A warehouse connects with the exact list of schemas it has now; `.../warehouses/{wh}/schemas` narrows it, and connecting again keeps that limit. Databricks picks a catalog above the list |
-| 5a The question | `GET /app/setup/semantic-models` | After the warehouses, on every platform: *Would you also like to connect a semantic model?*, why it helps, **Yes, connect semantic models** / **Skip for now** (-> status). Models are Fabric only. Yes goes to `/app/setup/fabric?then=models`: an existing Microsoft sign-in (Fabric's, or Azure Databricks') is reused -- a new sign-in is asked for only when Microsoft refuses the Fabric token (expired, or Fabric not consented yet); without one, the Fabric sign-in starts there (or the one-time Microsoft setup first). `then=models` survives the sign-in and leads from the workspace straight to its models. Warehouses already connected are untouched |
-| 5b Semantic models | `GET/POST /app/setup/{platform}/ws/{id}/models` | Same pattern as the warehouses, independent of them (Fabric only; other platforms redirect to the question) |
-| 6 Review | `GET /app/setup/review` | Two sections, **Data warehouses** and **Semantic models**; each resource with its name, platform, status and the account it signs in as: green *Connected* (re-checked as the person, probed, saved), yellow *Not connected*, *In progress* (refreshes every 2 s), *Failed* with the reason and **Retry** / **Remove**. An empty section (e.g. the question was skipped) shows yellow *Not connected* and a **Connect** button (warehouses -> step 1, models -> the question). Continue only when at least one connection is active and nothing is failed, not connected or in progress |
-| 7 Instructions | `GET /app/setup/instructions` | A large text box (up to 4,000 characters, optional, pre-filled with what was saved before) for **instructions and context** Claude should always follow; its placeholder describes what to write (schemas and layers such as raw / prep / curated, keys and joins, metric definitions, reconciling against DAX measures) -- guidance only, nothing is pre-filled or applied. Chips list what Claude will be able to use. Inside Claude's sign-in: the consent text, **Save and connect to Claude** and Cancel; outside it: **Save and finish** |
-| 8 Back to Claude | Claude's callback, or `GET /app/setup/done` | Outside Claude's sign-in: what is connected, as two lists (data warehouses, semantic models), and **Open Claude and start chatting** (`CLAUDE_CHAT_URL`). Inside it, Save returns to Claude's own callback, so the person lands back in Claude, connected, and starts chatting |
+| Create | `/connection/new` | `POST /api/iq-connections` -> the connection's page |
+| The connection's page | `/connection/<id>/setup` | the hub: name (rename), id, a card per part with its status (Connected, Expired, Needs sign-in, Failed, Connecting, Not set up), platform / workspace / warehouse or model, the account it runs as, schemas; **Set up**, **Reconnect** (that part's Sign in step), **Change**, *Notes, schemas, test* (the resource's dialog), **Remove** (model); instructions; **Finish setup** (only when the warehouse is connected and the model is connected or not set up); **Delete connection** |
+| Warehouse platform | `/connection/<id>/warehouse` | Fabric / Databricks / Snowflake, one card per row |
+| Sign in | `/connection/<id>/<part>/<platform>/auth` | the part's own sign-in ([5.5](#55-the-sign-in-step-each-persons-own-sign-in)) |
+| Workspace | `/connection/<id>/<part>/<platform>` | the workspaces / accounts that sign-in can see (one -> skipped) |
+| Warehouse / model | `/connection/<id>/<part>/<platform>/ws/<workspace>` | pick **one**; it is re-checked and probed as the person before it turns green; connecting another replaces it. Warehouses: catalog picker (Databricks / Snowflake) and *Limit schemas* |
+| Instructions | `/connection/<id>/instructions` | **Use default instructions and guardrails** (on by default; the three texts show the defaults, marked *IQ Connect default*); untick to edit system prompt, tool instructions and guardrails (8,000 characters each). The mandatory rules are shown read-only |
+| Done | `/connection/<id>/done` | the MCP URL with Copy, **Connect to Claude**, *Open Claude chat*, and the steps in Claude |
 
-How a resource becomes "Connected" (`core/connection_manager/resources.py::connect_item`):
-1. **Claim** it with one conditional UPDATE (`pending|failed|connected -> connecting`; a
-   "connecting" item older than 5 minutes counts as abandoned). Two requests or two copies of
-   the service never connect it twice; a double-clicked submit is harmless.
-2. **Resolve** it (`core/connection_manager/drivers.py`, one driver class per platform): look the workspace, the resource and the
-   schemas up again **as the person** -- names, ids, schemas and workspaces from the browser are
-   never trusted -- then **probe** it:
-   - Fabric warehouse: `INFORMATION_SCHEMA.TABLES` on the chosen schemas over ODBC.
-   - Fabric semantic model: `EVALUATE ROW("ok", 1)` (passes the DAX guard) via Power BI.
-   - Databricks: Unity Catalog listing of the chosen schemas, plus `SELECT 1` **only if the
-     warehouse is already RUNNING** (starting a stopped one just to test it costs money).
-3. **Save** the connection, then mark the item `connected`. Only now does it turn green. Any
-   failure becomes a short sentence on the item (`failed`) and touches nothing else.
-4. **Audit** an `audit_events` row with tool `setup_resource` (ok / error).
+`<part>` is `warehouse` or `semantic-model` (always `fabric`). Every setup API call carries
+`?conn=<id>&part=warehouse|model`; the connection must be the signed-in person's own
+(another person's id = 404) and a model part must be Fabric.
 
-What gets saved:
-- **One connection per SQL warehouse**, with its exact scope: Fabric
-  `scope={"catalog": <warehouse>, "schemas": [...]}`, `settings={"workspace_id",
-  "warehouse_id", "sql_endpoint", "semantic_models": []}`; Databricks `scope={"catalog",
-  "schemas"}`, `settings={"warehouse_id"}`.
-- **One connection per semantic model** (Fabric): `scope={"catalog": "", "schemas": []}`,
-  `settings={"workspace_id", "semantic_models": [{"id", "name"}]}`. A model is never attached
-  to an unrelated warehouse; `semantic_model_map` / `query_semantic_model` find it as usual, and
-  SQL tools on it explain that it is a semantic-model connection.
-- Names come from the resource (`SalesWH`, `Sales Model (semantic model)`,
-  `Shared SQL - main`), made unique with ` (2)` when taken; people rename in My connections.
+**Instructions and guardrails** (`core/dynamic_registry/instructions.py`). The former
+hard-coded MCP instructions became the defaults: `DEFAULT_SYSTEM_PROMPT`,
+`DEFAULT_TOOL_INSTRUCTIONS`, `DEFAULT_GUARDRAILS`. Claude receives them -- or the connection's
+own -- in the MCP `initialize` answer of that connection's URL, followed by
+`MANDATORY_GUARDRAILS`, which cannot be edited or removed. None of the text enforces
+anything: read-only SQL / DAX, the scope, the limits and the audit are enforced in code on
+every call, whatever the text says. The person-wide *Instructions for Claude* (Settings) still
+come first in every tool answer, on every connection.
 
-**No duplicates.** A picked resource has one `SetupItem` per person (unique on platform,
-workspace, resource key). Its connection is found by platform resource id -- however it was
-created -- and updated in place: new scope and address, but
-the person's own name, notes and anything else the connection holds (for example its semantic
-models) stay. Connected items whose connection was deleted in My connections drop out of the
-review.
+**Connect to Claude.** Claude has **no documented way to pre-fill a custom connector** from
+another site (checked 2026-11-19: Claude's help article documents only Customize ->
+Connectors -> Add custom connector, pasting the URL; no deep link or query parameter). So the
+button copies the URL and opens `CLAUDE_CONNECTORS_URL` (default
+`https://claude.ai/customize/connectors`). After the paste, Claude's sign-in reaches
+`/oauth/authorize` with `resource` = the connection URL and lands on our Connect page, which
+shows that connection: the person presses **Allow** (refused while the setup isn't finished,
+and for another person's connection) and is back in Claude, connected. No warehouse or model
+sign-in is asked again.
 
-**Instructions and context.** Saved on the person (`users.instructions`), not on a connection, because they apply to everything: they are put in front of **every tool answer** -- `list_connections` and every data tool, for all the person's connections -- as `Instructions from the person you are helping (follow them): ...`, followed by that connection's own notes when it has any. MCP server instructions are the same for everyone, so this is the only way one person's standing instructions reach Claude on each call. Editable later in Settings, *Instructions for Claude*; Claude gets the new text on its next call. Empty = nothing added. Error answers (refused or failed calls) do not carry them. The text is shown escaped and never leaves the person's own answers.
+**Statuses.** A part's status comes from its resource (`active`, `expired`, `needs_signin` ->
+`needs_sign_in`) or, before it connected, from its latest pick (`failed`, `connecting`,
+`pending`); `not_configured` otherwise. A platform refusing a sign-in marks only the part
+using it (its credential is that part's own); `CredentialExpired` (Microsoft AADSTS 700082 /
+70043 / 700084, or "expired" in a Databricks / Snowflake OAuth error) gives `expired` instead
+of `needs_signin`. Signing in again (Reconnect) brings the part back to active.
 
-**Save and the OAuth handoff.** Save (`POST /api/setup/finish`) is an explicit, CSRF-protected request. It stores the instructions first (so they are kept even if the sign-in turned out to have expired; too long -> the page comes back with the text and nothing is saved), then refuses while
-any item is pending or connecting, when the person has no active connection, when the Claude
-sign-in expired, or when the sign-in was started by another account (the flow is bound to the
-first person who enters the wizard). It then calls the same `complete_flow` as Allow on
-`/connect` and answers `{"redirect": <Claude's callback>}`, which the app follows: the one-time
-code goes to the redirect address and `state` Claude sent, both validated at `/oauth/authorize`.
-Nothing in the setup builds a Claude URL, and no code exists before Finish.
-
-**`/connect`.** See [5.1](#51-the-web-app-react-frontend). Allow and Cancel are
-`POST /api/connect/approve|deny` (CSRF), Allow refused when the flow is bound to another person.
+**Existing connections** (before 2026-11-19) were migrated: each became its own connection
+(finished, default instructions), with its sign-in, platform account and pick moved to that
+connection's slot (a sign-in used by several was copied).
 
 ### 5.4 Entering the Microsoft app in the UI
 
@@ -660,7 +679,14 @@ keep the service production-only. Verify against a real platform instead ([15.11
 - **Way a) Microsoft SSO (default, Azure Databricks):** the person's Microsoft link asks for
   `2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/user_impersonation` (delegated permission
   **AzureDatabricks -> user_impersonation** on the Microsoft app). Only `...azuredatabricks.net`.
-- **Way b) Databricks OAuth (any cloud):** an *App connection* in the person's Databricks
+- **Way b) Personal access token (any cloud, 2026-11-16):** the person pastes a token created
+  in their workspace (Settings -> Developer -> Access tokens). It is checked against
+  `<host>/api/2.0/preview/scim/v2/Me` before saving (wrong workspace / expired / revoked is
+  refused), stored as `Credential(provider="databricks_pat", account=<host>)` holding host,
+  token and username, and used as the bearer token on every call. When Databricks refuses it
+  (401) the connection needs sign-in again and the person enters a new token. Verified
+  offline only (fake workspace).
+- **Way c) Databricks OAuth (any cloud):** an *App connection* in the person's Databricks
   account console (redirect `<PUBLIC_BASE_URL>/auth/platform/databricks/callback`, scopes
   `all-apis offline_access`); they enter its client ID (+ secret), or leave it empty to use this
   server's `DATABRICKS_OAUTH_CLIENT_ID`. `<host>/oidc/v1/authorize|token`, PKCE; the credential
@@ -669,7 +695,8 @@ keep the service production-only. Verify against a real platform instead ([15.11
   Statement Execution API with catalog + default schema set, `row_limit`, max wait 50 s.
 - **Gotcha:** a stopped warehouse can take minutes to start, so the first query may be
   cancelled. Start it before testing.
-- **No personal access tokens** are ever stored.
+- A personal access token is the person's own and theirs to expire; IQ Connect never has a
+  shared or server-wide token.
 
 ### 7.4 Snowflake -- built, offline only (`backend/platforms/snowflake/`)
 It has **never signed in to or queried a real Snowflake account**.
@@ -857,29 +884,29 @@ and tight scope keep the possible damage small.
 |---|---|
 | `orgs` | id, name, `idp_issuer` (unique; one per Entra tenant, created at that company's first sign-in), policy (JSON, not enforced yet) |
 | `users` | id, org_id, `idp_subject` (Entra oid; unique per org), email, display name, is_admin (`ADMIN_EMAILS`), last login, **instructions** (sent with every tool answer; max 4,000 characters) |
-| `credentials` | id, user_id, provider (`entra` / `fabric_sp` / `databricks` / `snowflake`), account (tenant, tenant:client, host, account), ciphertext, wrapped_key, key_version, expires_at, **version** -- unique (user, provider, account) |
-| `platform_accounts` | (2026-11-11) where and how a person signs in to a platform: user_id, platform, address (Databricks host / Snowflake account / "" for Fabric), method (`sso` / `service_principal` / `databricks_oauth` / `snowflake_oauth`), options (non-secret: role, Entra scope), credential_id -- unique (user, platform, address) |
+| `iq_connections` | (2026-11-19) what *Add a new connection* creates: id, org_id, user_id, name (unique per user), warehouse_platform (which container serves its MCP URL), use_default_instructions, system_prompt, tool_instructions, guardrails, completed_at |
+| `credentials` | id, user_id, provider (`entra` / `fabric_sp` / `databricks` / `databricks_pat` / `snowflake`), account (tenant, tenant:client, host, account), **slot** (`<connection id>:warehouse|model`, or "" for the person-wide Microsoft link), ciphertext, wrapped_key, key_version, expires_at, **version** -- unique (user, provider, account, slot). The encryption context is (user, provider, account), not the slot |
+| `platform_accounts` | (2026-11-11) where and how a connection part signs in to a platform: user_id, platform, address (Databricks host / Snowflake account / "" for Fabric), **slot**, method (`sso` / `service_principal` / `pat` / `databricks_oauth` / `snowflake_oauth`), options (non-secret: role, Entra scope), credential_id -- unique (user, platform, address, slot) |
 | `app_registrations` | the Microsoft app entered in the UI: tenant_id (optional), client_id, client secret envelope-encrypted, version, validated_at (first sign-in), updated_by. (Older `databricks` rows are kept but no longer read.) |
-| `connections` | id, org_id, user_id, credential_id (SET NULL on unlink), platform, name (unique per user), custom_prompt, scope (JSON), settings (JSON; Databricks `host`, Snowflake `account` / `role` / `entra_scope`), status (`active` / `needs_signin`) |
-| `setup_items` | the guided setup's picks: user_id, platform, workspace id/name, kind, resource_key, resource id/name, catalog, schemas, status, error, connection_id |
+| `connections` | a connection part's resource (warehouse or semantic model): id, org_id, user_id, **iq_connection_id** (CASCADE), credential_id (SET NULL on unlink), platform, name (unique per user; what Claude calls it), custom_prompt, scope (JSON), settings (JSON; Databricks `host`, Snowflake `account` / `role` / `entra_scope`), status (`active` / `needs_signin` / `expired`) |
+| `setup_items` | the setup's picks: user_id, platform, **slot**, workspace id/name, kind, resource_key, resource id/name, catalog, schemas, status, error, connection_id |
 | `oauth_clients`, `oauth_flows`, `oauth_codes`, `oauth_refresh_tokens` | our OAuth server for Claude (codes and refresh tokens as SHA-256 hashes) |
 | `audit_events` | time, org, user, connection (plain ids), platform, tool, statement, rows, duration, outcome, error |
 
-Credentials are per person + provider + account, not per connection: one Entra sign-in can
-serve a Fabric, an Azure Databricks and a Snowflake External OAuth connection. Unlinking a login
-never deletes connections; they become "needs sign-in".
+Credentials are per connection part (slot): each part has its own sign-in, so losing or
+replacing one never affects another (a Microsoft sign-in is copied into new parts, not
+shared). Unlinking a login never deletes connections; they become "needs sign-in".
 
-Portability rules: only generic SQLAlchemy types plus `UTCDateTime` / `JSONDict` from
-`shared/database.py`; explicit constraint naming; Alembic `render_as_batch=True`; everything
-dialect-specific in `shared/database.py::make_engine`.
+Rules: only generic SQLAlchemy types plus `UTCDateTime` / `JSONDict` from
+`shared/database.py`; explicit constraint naming; PostgreSQL only.
 
 ## 10. Routes and pages
 
 ### For Claude
 | Method | Path | Purpose |
 |---|---|---|
-| GET, POST, DELETE | `/mcp` | MCP JSON-RPC, stateless, JSON responses, behind `McpGate`. No/invalid token -> 401 + `WWW-Authenticate: Bearer resource_metadata=...` |
-| GET | `/.well-known/oauth-protected-resource` (and `.../mcp`) | resource = `<public>/mcp`, authorization_servers |
+| GET, POST, DELETE | `/<platform>/mcp/<connection id>` (one process: `/mcp/<connection id>`) | **a connection's own MCP URL, the only MCP endpoint** (2026-11-19; the person-wide `/<platform>/mcp` connectors were removed 2026-11-20): needs a token issued for exactly this URL; the connection must be the token's person's, finished, and served by this container (its warehouse platform); tools reach only its warehouse and model; `initialize` carries its instructions. No/invalid token -> 401 + `WWW-Authenticate: Bearer resource_metadata=...` |
+| GET | `/.well-known/oauth-protected-resource/<connector path>` | resource = that connector URL (a platform's, or a connection's), authorization_servers |
 | GET | `/.well-known/oauth-authorization-server` | endpoints, S256, CIMD flag, grant types |
 | POST | `/oauth/register` | DCR |
 | GET | `/oauth/authorize` | start Claude's sign-in -> `/connect?flow=` |
@@ -892,33 +919,34 @@ dialect-specific in `shared/database.py::make_engine`.
 | GET | `/auth/login?next=&platform=` | to Entra (or the dev form); `platform` makes the Microsoft sign-in also grant Fabric / Azure Databricks; Microsoft not set up yet -> `/app/setup/microsoft?next=` |
 | GET | `/auth/callback/{provider}` | sets the session cookie |
 | GET, POST | `/auth/dev-login` | dev-only stand-in (404 unless `SSO_PROVIDER=dev`): the app's form, posted here |
-| GET | `/auth/platform/entra/start?platform=&account=`, `/callback` | link the Microsoft account: Fabric (default), Azure Databricks, or Snowflake External OAuth (the scope of the person's `account`) |
+| GET | `/auth/platform/entra/start?platform=&account=&slot=`, `/callback` | link the Microsoft account for one connection part (`slot`, checked against the person's own connections): Fabric (default), Azure Databricks, or Snowflake External OAuth (the scope of the part's `account`) |
 | GET | `/auth/platform/databricks/start?account=`, `/callback` | Databricks OAuth for one of the person's own workspaces |
 | GET | `/auth/platform/snowflake/start?account=`, `/callback` | Snowflake OAuth + PKCE for one of the person's own Snowflake accounts |
 
 ### The app's screens (all answer with `index.html`)
-`/setup`, `/connect?flow=`, `/error`, `/app` (My connections), `/app/settings`, `/app/setup` (platform),
-`/app/setup/welcome`, `/app/setup/{platform}?then=`, `/app/setup/{platform}/ws/{id}/warehouses`,
-`.../models`, `/app/setup/semantic-models`, `/app/setup/review` (status),
-`/app/setup/instructions`, `/app/setup/done`, `/app/setup/microsoft?next=`,
-`/app/setup/{platform}/sign-in`. `/` redirects to `/setup`.
+`/setup` (sign-in page), `/connect?flow=`, `/error`, `/app` (My connections), `/app/settings`,
+`/app/setup/microsoft?next=`, `/connection/new`, `/connection/<id>/setup`,
+`/connection/<id>/warehouse`, `/connection/<id>/<part>/<platform>`, `.../auth`,
+`.../ws/<workspace>`, `/connection/<id>/instructions`, `/connection/<id>/done`. `/` redirects
+to `/app`.
 
 ### JSON API (`/api`; every change: session + `X-CSRF-Token` + JSON body + owner)
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/session?flow=` | signed in?, email, CSRF token, admin, Claude's request (app name), connector URL |
-| GET | `/api/setup/platforms` | step 1, and `warehousePlatform` (where the person's warehouses are; null before the first) |
-| GET, POST | `/api/setup/{p}/sign-in` | step 2: the methods (fields, pre-filled defaults, redirect URL to register) and the person's existing sign-ins; POST `{method, values, flow}` checks and keeps the choice -> `{redirect}` (400 `sign_in_refused` with the reason) |
-| GET | `/api/setup/{p}/workspaces?then=` | step 3 (+ `addUrl` for Databricks / Snowflake; 428 `sign_in` with `signInUrl`) |
-| GET, POST | `/api/setup/{p}/ws/{id}/warehouses`, `.../warehouses/{wh}/schemas` | step 4 (POST `{ids, catalog}` / `{schemas, catalog}`); `workspace.only` = the picker was skipped; each item's `account`. The schemas endpoint is also how My connections changes a warehouse's schemas |
-| GET | `/api/setup/question` | step 5a (+ `warehousePlatform`, for Back) |
-| GET, POST | `/api/setup/{p}/ws/{id}/models` | step 5b (POST `{ids}`) |
-| GET | `/api/setup/status` | step 6: items, counts, active, expired, ready |
-| POST | `/api/setup/items/{id}/retry`, `/remove` | per-resource actions |
-| GET | `/api/setup/instructions`, `/api/setup/done` | step 7, step 8 |
-| POST | `/api/setup/finish` | `{instructions, flow}` -> `{redirect}` (Claude's callback or `/app/setup/done`) |
-| GET | `/api/connect?flow=` | Claude's Connect screen |
-| POST | `/api/connect/approve`, `/deny` | `{flow}` -> `{redirect}` back to Claude |
+| GET | `/api/session?flow=` | signed in?, email, CSRF token, admin, Claude's request (app name), `connectorsUrl` |
+| POST, GET | `/api/iq-connections` | create a connection -> `{id}`; list the person's connections (parts, statuses, instructions mode, MCP URL once finished) |
+| GET, PATCH, DELETE | `/api/iq-connections/{id}` | one connection (+ instructions with the defaults); rename `{name}`; delete (its resources, picks, accounts, sign-ins; Claude's refresh tokens for its URL revoked) |
+| PUT | `/api/iq-connections/{id}/instructions` | `{useDefaults, systemPrompt, toolInstructions, guardrails}` (8,000 characters each) |
+| POST | `/api/iq-connections/{id}/complete` | finish -> `{mcpUrl}` (409 `not_ready` with the reason) |
+| DELETE | `/api/iq-connections/{id}/parts/{warehouse|model}` | forget one part (resource, picks, account, sign-in) |
+| GET | `/api/setup/platforms` | the platforms this server offers |
+| GET, POST | `/api/setup/{p}/sign-in?conn&part` | the part's sign-in methods and existing sign-ins; POST `{method, values, next}` -> `{redirect}` (400 `sign_in_refused`) |
+| GET | `/api/setup/{p}/workspaces?conn&part` | workspaces (+ `addUrl`; 428 `sign_in` with `signInUrl`) |
+| GET, POST | `/api/setup/{p}/ws/{id}/warehouses?conn&part=warehouse`, `.../warehouses/{wh}/schemas` | the warehouses; POST `{id, catalog}` connects one (replacing the part's previous one) / `{schemas, catalog}` |
+| GET, POST | `/api/setup/fabric/ws/{id}/models?conn&part=model` | the semantic models; POST `{id}` connects one |
+| POST | `/api/setup/items/{id}/retry`, `/remove` | retry or forget a pick |
+| GET | `/api/connect?flow=` | Claude's Connect screen (+ `connection` when Claude asked for a connection's URL; 404 `other_connection` for someone else's) |
+| POST | `/api/connect/approve`, `/deny` | `{flow}` -> `{redirect}` back to Claude (409 `incomplete` while that connection isn't finished) |
 | GET | `/api/dashboard` | totals, connections (with `kind`, `account`, `workspace`, `createdAt`), recent activity (30 audit rows), connected apps, Microsoft account |
 | GET, PUT | `/api/connections/{id}/schemas` | any warehouse connection, any platform: the schemas the person can read now and the ticked ones; PUT `{schemas}` re-checks and saves them (400 `schemas` for unreadable ones, 400 `no_schemas` for a semantic model, 428 `sign_in`) |
 | GET | `/api/account` | Settings: id, name, email, organization, admin, sign-in method, member since, last sign-in, platform sign-ins (provider, account, connections using it) |
@@ -927,7 +955,7 @@ dialect-specific in `shared/database.py::make_engine`.
 | POST | `/api/connections/{id}/test` | through the real pipeline (`list_objects`, `allow_needs_signin=True`); success sets status active; audited as `test_connection` |
 | PUT | `/api/instructions` | the person's instructions for Claude |
 | POST | `/api/apps/disconnect` | `{clientId}`: revoke Claude's refresh tokens for this person |
-| POST | `/api/microsoft/unlink` | remove the linked Microsoft account (see the known gap in [20](#20-known-gaps-backlog-and-open-decisions)) |
+| POST | `/api/microsoft/unlink` | remove the person-wide Microsoft link (slot ""); connection sign-ins are managed on each connection (see the known gap in [20](#20-known-gaps-backlog-and-open-decisions)) |
 | GET, POST | `/api/admin/microsoft` | the Microsoft app registration ([5.4](#54-entering-the-microsoft-app-in-the-ui)) |
 | POST | `/api/logout` | sign out |
 | GET | `/api/flash` | the sign-in error page's message (read once) |
@@ -947,8 +975,8 @@ a sign-in where Claude would only say "Authorization failed". `.env.example` doc
 
 | Group | Settings |
 |---|---|
-| Basics | `APP_ENV` (`dev` / anything else = production rules), `PUBLIC_BASE_URL` (exactly the public https address, no trailing slash; outside dev must be https and not localhost), `HOST`, `PORT`, `LOG_LEVEL` |
-| Storage and keys | `DATABASE_URL` (any SQLAlchemy URL), `KEY_PROVIDER=local`, `LOCAL_KEY_FILE`, `LOCAL_SIGNING_KEY_FILE` |
+| Basics | `APP_ENV` (`dev` / anything else = production rules), `PUBLIC_BASE_URL` (the one central address = the gateway, exactly, no trailing slash; outside dev must be https and not localhost), `HOST`, `PORT`, `MCP_PLATFORM` (`fabric` / `databricks` / `snowflake`: this process serves the connections whose warehouse is on that platform, at `/<platform>/mcp/<connection id>`; empty = every connection at `/mcp/<connection id>`), `LOG_LEVEL`; compose only: `GATEWAY_PORT` (80), `POSTGRES_PUBLISH_PORT` (5432), `IQ_ENV_FILE` (.env) |
+| Storage and keys | `POSTGRES_HOST` (localhost), `POSTGRES_PORT` (5432), `POSTGRES_DB` (iq), `POSTGRES_USER` (iq), `POSTGRES_PASSWORD` (required; any characters), `POSTGRES_SSLMODE` (prefer; RDS: require) -- assembled into the database URL; `DATABASE_URL` (a full `postgresql+psycopg://` URL) replaces the parts when set; PostgreSQL is the only database. `KEY_PROVIDER=local`, `LOCAL_KEY_FILE`, `LOCAL_SIGNING_KEY_FILE` |
 | OAuth for Claude | `ACCESS_TOKEN_MINUTES` (60), `REFRESH_TOKEN_DAYS` (30), `OAUTH_REDIRECT_HOSTS` (claude.ai, claude.com; loopback always allowed for Claude Code), `OAUTH_CIMD_ENABLED`, `OAUTH_CIMD_HOSTS` |
 | Our sign-in | `SSO_PROVIDER` (`entra` / `dev`), `ENTRA_TENANT` (default `organizations` = any company; a GUID = one company; also `ENTRA_TENANT_ID`, `AZURE_TENANT_ID`), `ENTRA_CLIENT_ID` (also `AZURE_CLIENT_ID`), `ENTRA_CLIENT_SECRET` (also `AZURE_CLIENT_SECRET`), `SSO_ALLOWED_TENANTS` (optional narrowing), **`ADMIN_EMAILS`** (server operators; the only IQ admins), `SESSION_HOURS` |
 | Databricks (defaults only) | `DATABRICKS_HOST` (pre-fills the workspace URL), `DATABRICKS_OAUTH_CLIENT_ID`, `DATABRICKS_OAUTH_CLIENT_SECRET` (this server's own Databricks OAuth app, offered when the person leaves the client ID empty) |
@@ -961,14 +989,16 @@ All three platforms are always offered: each person brings their own workspace o
 The Microsoft SSO methods need the Microsoft app (`ENTRA_*` in `.env`, or entered in the UI,
 [5.4](#54-entering-the-microsoft-app-in-the-ui)); without it only the alternatives (service
 principal, Databricks OAuth, Snowflake OAuth) are available. `ENTRA_CLIENT_ID` and
-`ENTRA_CLIENT_SECRET` are set together or not at all. Docker Compose overrides `DATABASE_URL`,
-`HOST`, `PORT`, `FRONTEND_DIR` and the key file paths for the container.
+`ENTRA_CLIENT_SECRET` are set together or not at all. Docker Compose overrides `PUBLIC_BASE_URL` (from `.env`, default `http://localhost`),
+`DATABASE_URL` (emptied), `POSTGRES_HOST`/`PORT`/`SSLMODE` (the `db` service), `HOST`, `PORT`,
+`MCP_PLATFORM`, `FRONTEND_DIR` and the key file paths for each container.
 
 ## 12. Project structure
 
 ```
 pyproject.toml, requirements.txt, .env.example, README.md
-Dockerfile, .dockerignore, docker-compose.yml   one image; locally + PostgreSQL
+Dockerfile, .dockerignore, docker-compose.yml   one image; gateway + 3 platform services + PostgreSQL
+deploy/gateway/nginx.conf                       the central endpoint's path routing (= the ALB rules)
 frontend/                 the React app (Vite + TypeScript + Tailwind v4 + shadcn/ui)
   src/main.tsx            the screens' addresses (React Router)
   src/lib/api.ts          typed API client: CSRF header, errors, sign-in redirects, polling
@@ -1010,7 +1040,7 @@ reaches platforms only through the registry.
 
 ## 13. Conventions for contributors
 
-- Code must stay **3.12-compatible** (`requires-python >=3.12`): keep
+- Code targets **Python 3.13** (`requires-python >=3.13`, ruff `target-version = py313`): keep
   `from __future__ import annotations` and full type hints. Python lives in `backend/`
   (absolute imports, `from backend.core... import ...`); run everything from the project folder.
 - Use the venv: `.venv\Scripts\python.exe -m ruff check backend`. Don't delete or recreate
@@ -1166,7 +1196,7 @@ A `.env` for the demo needs only:
 APP_ENV=dev
 SSO_PROVIDER=dev
 PUBLIC_BASE_URL=https://<your tunnel address>
-DATABASE_URL=sqlite:///.local/iq.db
+POSTGRES_PASSWORD=<the database password>
 ```
 Everything else has defaults. Key files are created in `.local\` automatically in dev; never
 commit `.local\`. Browser checks: `/healthz`, `/readyz` (database + keys OK),
@@ -1205,8 +1235,8 @@ run the tunnel test before a demo.
 ### 15.6 Tier 3 -- Microsoft sign-in + Fabric -- never run for real
 1. **Entra app registration** (Azure portal -> Microsoft Entra ID -> App registrations -> New):
    **Accounts in any organizational directory** (multi-tenant); redirect URIs of type **Web**
-   for the **exact** address in use -- for local Docker `http://localhost:8000/auth/callback/entra`
-   and `http://localhost:8000/auth/platform/entra/callback` (Entra allows http only for
+   for the **exact** address in use -- for local Docker `http://localhost/auth/callback/entra`
+   and `http://localhost/auth/platform/entra/callback` (Entra allows http only for
    localhost), for a tunnel or AWS the same two paths on that https address; a client secret;
    delegated API permissions: **Power BI Service** -> `Workspace.Read.All`, `Item.Read.All`,
    `Dataset.Read.All`; **Azure SQL Database** -> `user_impersonation`; **AzureDatabricks** ->
@@ -1293,23 +1323,24 @@ in [section 1](#1-status-at-a-glance) only after a real run.
 This is the only way a platform counts as verified. Write the date and result in
 [section 1](#1-status-at-a-glance) afterwards.
 
-1. **Start** (Ubuntu/WSL terminal, project folder): `docker compose up --build`; expect
-   `IQ Connect ... ready`.
+1. **Start** (Ubuntu/WSL terminal, project folder): `docker compose up --build -d --wait`;
+   `docker compose ps` shows every service healthy.
 2. **Configuration** (second Ubuntu terminal):
-   `docker compose exec iq-connect python -m backend.main check-config` -- the database, keys,
+   `docker compose exec fabric python -m backend.main check-config` -- the database, keys,
    Microsoft app, ODBC driver and the Microsoft / Fabric / Power BI endpoints must all be `ok`.
-3. **Sign in** at http://localhost:8000/setup with your Microsoft account. Check that a second
+3. **Sign in** at http://localhost/setup with your Microsoft account. Check that a second
    person from **another company** can sign in too (multi-tenant) and sees only their own
    connections.
 4. **Add one connection per sign-in method you need** (Add a new connection): Fabric (SSO and/or
    service principal), a Fabric semantic model, Databricks (SSO and/or Databricks OAuth),
    Snowflake (SSO and/or Snowflake OAuth).
 5. **Check them all against the real platforms:**
-   `docker compose exec iq-connect python -m backend.main check-connections you@company.com`
+   `docker compose exec fabric python -m backend.main check-connections you@company.com`
    -- one line per connection: tables readable (warehouses) or `EVALUATE ROW` answered (models).
    Add `--with-query` to also run `SELECT 1` (this can resume a suspended warehouse).
 6. **Claude end to end:** expose the service on a public https address (a tunnel, or AWS), set
-   `PUBLIC_BASE_URL` to it, add the redirect URIs for that address, add the connector in Claude
+   `PUBLIC_BASE_URL` to it, add the redirect URIs for that address, add each connection's own MCP URL
+   (My connections) as a custom connector in Claude
    and run the demo questions of [15.6](#156-tier-3----microsoft-sign-in--fabric----never-run-for-real)
    against each connection.
 
@@ -1369,64 +1400,89 @@ global. Load-test to confirm.
 
 ## 18. Deployment: Docker and AWS
 
-**One service, one port, all three platforms.** The same image serves Fabric, Databricks and
-Snowflake behind one connector URL (`<PUBLIC_BASE_URL>/mcp`), on container port **8000**. The
-older one-server-per-platform layout (`fabric-iq :8000`, `databricks-iq :8001`) is replaced: no
-second or third port is needed (owner's decision, 2026-11-11).
+**One central endpoint, one container per platform** (owner's decision, 2026-11-16; replaces
+the 2026-11-11 "one service on :8000"). One machine runs:
 
-**The image** (`Dockerfile`): stage 1 builds the web app with Node 22; stage 2 is Python 3.14
-slim (Debian 12) with **Microsoft ODBC Driver 18** (Fabric), the pinned requirements, `backend/`
-and the built app. Non-root user (uid 10001), `HEALTHCHECK` on `/healthz`, and on every start
-`python -m backend.main migrate` (safe to repeat) then the server. Defaults baked in:
-`APP_ENV=prod`, `HOST=0.0.0.0`, `PYTHONPATH=/app`, `FRONTEND_DIR=/app/frontend/dist`, key files
-and the fallback SQLite under the `/data` volume, `FORWARDED_ALLOW_IPS=*`.
-
-**Locally** (`docker-compose.yml`): `db` (PostgreSQL 17) + `iq-connect` (built from the
-Dockerfile, settings from `.env`, database URL and key paths pointed at the container, port
-8000, volumes `pgdata` and `iqdata`). It also runs `create-keys` on start -- **local only**; on
-a server run it once by hand ([2.1](#21-docker-compose-postgresql--iq-connect-on-httplocalhost8000)).
-
-**AWS -- the planned architecture** (`IQ Architecture.pdf`, ap-south-2):
+| Container | Port | Serves |
+|---|---|---|
+| `gateway` (nginx 1.28, `deploy/gateway/nginx.conf`) | 80 (host) | the central endpoint: path routing below. In AWS the ALB does the same routing |
+| `fabric` (`MCP_PLATFORM=fabric`) | 8000 | `/fabric/mcp/<id>` (connections whose warehouse is on Fabric), and the web app, sign-in and Claude's OAuth server |
+| `databricks` (`MCP_PLATFORM=databricks`) | 8001 | `/databricks/mcp/<id>` |
+| `snowflake` (`MCP_PLATFORM=snowflake`) | 8002 | `/snowflake/mcp/<id>` |
+| `db` (PostgreSQL 17) | 5432 | everything persistent; RDS in AWS |
+| `iq-init` | -- | runs once per start: `create-keys` (never overwrites) + `migrate`, so three services never race a migration |
 
 ```mermaid
 flowchart LR
-    U[End users and Claude<br/>allow-listed IPs] -- DNS --> R53[Route 53<br/>jmangroup.tech aliases]
+    C[Claude / browsers] --> G[central endpoint<br/>gateway / ALB]
+    G -- /fabric/mcp/id --> F[fabric :8000]
+    G -- /databricks/mcp/id --> D[databricks :8001]
+    G -- /snowflake/mcp/id --> S[snowflake :8002]
+    G -- web app, /oauth, /auth, /api --> F
+    G -. fallback when :8000 is down .-> D & S
+    F & D & S --> P[(PostgreSQL)]
+    F & D & S --- K[/shared keys volume/]
+```
+
+How it works:
+- **Same image, same database, same keys.** Every container can serve the web app, sign-in
+  and the OAuth server (all state is in PostgreSQL and signed cookies), so the gateway sends
+  them to :8000 and falls back to :8001/:8002 if it is down. Only the MCP traffic is split:
+  a connection's URL is served by the container of its warehouse platform (its Fabric
+  semantic model too: every container has every adapter, and every container offers the
+  semantic model tools). Each platform's connection pools, worker threads and failures stay
+  in its own container.
+- **One connector URL per connection**, the only MCP endpoint: `<PUBLIC_BASE_URL>/<warehouse
+  platform>/mcp/<connection id>`. One Claude sign-in per connector; each access token's
+  audience is that one URL, so it is refused at any other connection's URL. The person-wide
+  platform connectors (`/fabric/mcp`, ...) were removed on 2026-11-20.
+- **Discovery**: a connection URL answers 401 with
+  `resource_metadata=<PUBLIC_BASE_URL>/.well-known/oauth-protected-resource/<platform>/mcp/<id>`;
+  any container answers that document for any connection URL; the issuer is `PUBLIC_BASE_URL`.
+- **Running one process** (no Docker, `MCP_PLATFORM` empty): `/mcp/<connection id>`.
+
+**The image** (`Dockerfile`): stage 1 builds the web app with Node 22; stage 2 is **Python 3.13**
+slim (Debian 12) with **Microsoft ODBC Driver 18** (Fabric), the pinned requirements, `backend/`
+and the built app. Non-root user (uid 10001), `HEALTHCHECK` on `/healthz` at `$PORT`. Defaults:
+`APP_ENV=prod`, `HOST=0.0.0.0`, `PORT=8000`, `PYTHONPATH=/app`, key files under `/data`,
+`FORWARDED_ALLOW_IPS=*`. The database comes from `POSTGRES_*` at run time.
+
+**Locally / dev team**: [2.1](#21-docker-compose-the-whole-deployment-on-one-machine). The test
+run of 2026-11-16 is in [section 1](#1-status-at-a-glance).
+
+**AWS -- the planned architecture** (`IQ Architecture.pdf`, ap-south-2), with Snowflake added
+as the third port:
+
+```mermaid
+flowchart LR
+    U[End users and Claude<br/>allow-listed IPs] -- DNS --> R53[Route 53]
     U -- HTTPS --> IGW[Internet gateway]
-    IGW --> ALB[ALB alb-resouce-iq<br/>public subnets, 2 AZs<br/>ACM certificate]
-    ALB -- port 8000, health /readyz --> EC2[fabriciq-ec2-01<br/>private subnet 10.0.4.0/24<br/>IQ Connect container :8000<br/>Fabric + Databricks + Snowflake]
-    EC2 -- egress via NAT --> NAT[NAT gateway] --> SaaS[Microsoft Entra / Fabric / Power BI<br/>Databricks workspaces<br/>Snowflake accounts]
-    EC2 --> RDS[(RDS PostgreSQL)]
-    Admin[Admins / DevOps] -- SSH 22 --> JH[jumphost] --> EC2
+    IGW --> ALB[ALB, public subnets, 2 AZs<br/>ACM certificate<br/>path rules]
+    ALB -- /fabric/mcp/* + default --> F[EC2 private subnet<br/>fabric :8000]
+    ALB -- /databricks/mcp/* --> D[same EC2<br/>databricks :8001]
+    ALB -- /snowflake/mcp/* --> S[same EC2<br/>snowflake :8002]
+    F & D & S -- egress via NAT --> SaaS[Microsoft Entra / Fabric / Power BI<br/>Databricks workspaces<br/>Snowflake accounts]
+    F & D & S --> RDS[(RDS PostgreSQL)]
+    Admin[Admins / DevOps] -- SSH 22 --> JH[jumphost] --> F
 ```
 
 | Piece | Setting |
 |---|---|
-| Target group | one, HTTP to the instance on **port 8000**, health check `/readyz`; every Route 53 alias (any former `fabric-iq` / `databricks-iq` / new `snowflake-iq` names) can point at the same ALB listener and target group |
-| HTTPS | ACM certificate on the ALB; `PUBLIC_BASE_URL` = the one public https address Claude and browsers use, exactly (no trailing slash) |
-| Database | RDS PostgreSQL; `DATABASE_URL=postgresql+psycopg://user:password@<rds-endpoint>:5432/iq?sslmode=require` |
-| Egress | the NAT gateway must allow HTTPS to `login.microsoftonline.com`, `api.fabric.microsoft.com`, `api.powerbi.com`, `*.database.windows.net` / Fabric SQL endpoints (TCP 1433), `*.azuredatabricks.net` (and other Databricks clouds in use), `*.snowflakecomputing.com` |
-| Allow-listed IPs | Claude connects **from Anthropic's cloud**: its egress ranges must be allowed on the ALB, or Claude can't reach `/mcp` |
-| Settings | `iq.env` on the instance (root-only) or SSM Parameter Store / Secrets Manager as environment variables; `APP_ENV=prod`, `SSO_PROVIDER=entra`, `ENTRA_*`, `ADMIN_EMAILS` |
+| Target groups | three, HTTP to the one instance: `tg-fabric` port **8000**, `tg-databricks` **8001**, `tg-snowflake` **8002**, each health check `/readyz` |
+| ALB listener rules (HTTPS 443) | `/databricks/mcp/*` -> tg-databricks; `/snowflake/mcp/*` -> tg-snowflake; default (`/fabric/mcp/*`, web app, `/oauth/*`, `/auth/*`, `/api/*`, `/.well-known/*`) -> tg-fabric. Alternative: run the compose `gateway` on the instance and point one target group at port 80 |
+| HTTPS | ACM certificate on the ALB; `PUBLIC_BASE_URL` = the one public https address, exactly (no trailing slash) |
+| Database | RDS PostgreSQL: `POSTGRES_HOST=<rds endpoint>`, `POSTGRES_SSLMODE=require`, `POSTGRES_USER`/`POSTGRES_PASSWORD`/`POSTGRES_DB` (from Secrets Manager); nothing else changes |
+| Egress | NAT must allow HTTPS to `login.microsoftonline.com`, `api.fabric.microsoft.com`, `api.powerbi.com`, Fabric SQL endpoints (TCP 1433), `*.azuredatabricks.net` (and other Databricks clouds in use), `*.snowflakecomputing.com` |
+| Allow-listed IPs | Claude connects **from Anthropic's cloud**: its egress ranges must be allowed on the ALB |
+| Settings | `iq.env` on the instance (root-only) or SSM / Secrets Manager; `APP_ENV=prod`, `SSO_PROVIDER=entra`, `ENTRA_*`, `ADMIN_EMAILS`, `POSTGRES_*` |
 | Entra | redirect URIs `<PUBLIC_BASE_URL>/auth/callback/entra` and `/auth/platform/entra/callback` on the multi-tenant app |
-| Keys | `docker run --rm -v iqdata:/data --env-file iq.env iq-connect python -m backend.main create-keys` once; back up the volume (EBS snapshots) -- losing it means everyone signs in again |
+| Keys | the `iq-keys` volume, created once by `iq-init`; back it up (EBS snapshots) -- losing it means everyone signs in again |
 
-Commands on the server (Linux shell):
-```bash
-docker build -t iq-connect .
-```
-```bash
-docker run --rm -v iqdata:/data --env-file iq.env iq-connect python -m backend.main create-keys
-```
-```bash
-docker run -d --name iq-connect --restart unless-stopped -p 8000:8000 -v iqdata:/data --env-file iq.env iq-connect
-```
-```bash
-docker exec iq-connect python -m backend.main check-config
-```
+On the instance the same compose file runs with an RDS `iq.env`; drop the `db` service (or
+leave it unused) and point `POSTGRES_HOST` at RDS.
 
-**Verified earlier (2026-10-28, previous layout):** the image built and ran against PostgreSQL
-17 in production mode. **Not verified:** the `backend/` image, a real Microsoft sign-in,
-Fabric, Databricks, Snowflake, Claude itself through it, and AWS.
+**Not verified:** a real Microsoft sign-in, real Fabric / Databricks / Snowflake queries,
+Claude itself through the split connectors, and AWS.
 
 ## 19. Roadmap
 
@@ -1436,12 +1492,12 @@ Fabric, Databricks, Snowflake, Claude itself through it, and AWS.
 |---|---|---|
 | 0 | Foundations: Python 3.14, pinned requirements, design | Done (2026-10-14) |
 | 1 | Skeleton: layout, settings, logging with request-arrival trace, `/healthz`, `/readyz`, pytest | Done (2026-10-14) |
-| 2 | Database: models, Alembic, pooled sessions; SQLite, any DB via `DATABASE_URL` | Done (2026-10-14). PostgreSQL migrations verified 2026-10-28 |
+| 2 | Database: models, Alembic, pooled sessions; PostgreSQL only since 2026-11-16 | Done (2026-10-14). PostgreSQL migrations verified 2026-10-28 |
 | 3 | Encryption: envelope encryption, `security/crypto.py`, `core/connection_manager/credentials.py` | Done (2026-10-14), local key files (`create-keys`). A cloud key store -> step 12 |
 | 4 | OAuth server: discovery, CIMD + DCR, authorize, token, revoke, refresh rotation + reuse detection + 30 s grace | Done; **verified with real Claude 2026-10-15**. Untested: concurrent-rotation refusal. Missing: cleanup job, rate limits |
 | 5 | Our SSO: Entra OIDC (or dev), signed cookie session + CSRF, `/connect` | Done; Entra only against a fake MSAL. Sessions can't be revoked server-side (8 h) |
 | 6 | Tool pipeline: `/mcp` (mcp 2.3) behind `McpGate`, 5 steps, pools, limits, audit (demo platform removed 2026-11-12) | Done; **verified with real Claude 2026-10-15** (list, query, DELETE refused, out-of-scope refused, audit rows) |
-| 7 | SQL policy: sqlglot allow-list per dialect + scope | Mostly done. Function deny rules added 2026-10-26 (Databricks `reflect` / `java_method` / `secret` / `ai_*` / `http_request` / `read_*`, T-SQL `xp_` / `sp_` / `OPEN*` / log and audit-file readers, Snowflake `SYSTEM$` / stage URLs, SQLite file and extension functions; `WAITFOR` refused). TODO: a larger per-dialect adversarial suite, LATERAL FLATTEN on columns (refused today) |
+| 7 | SQL policy: sqlglot allow-list per dialect + scope | Mostly done. Function deny rules added 2026-10-26 (Databricks `reflect` / `java_method` / `secret` / `ai_*` / `http_request` / `read_*`, T-SQL `xp_` / `sp_` / `OPEN*` / log and audit-file readers, Snowflake `SYSTEM$` / stage URLs; `WAITFOR` refused). TODO: a larger per-dialect adversarial suite, LATERAL FLATTEN on columns (refused today) |
 | 8 | Snowflake adapter | **Built 2026-10-28** (SQL API, Snowflake OAuth + PKCE and External OAuth via Entra, pinned role, guided setup), **fakes only**. TODO: a real account ([7.4](#74-snowflake)) |
 | 9 | Fabric adapter: Entra-linked account, warehouse SQL over ODBC, connection reuse, semantic models + DAX, `data_map` / `profile_tables` | Built (2026-10-14..18), against fakes only. TODO: real-tenant test (app registration + ODBC Driver 18 + delegated permissions) |
 | 10 | Databricks adapter: Databricks OAuth (U2M), Unity Catalog browse, Statement Execution API; Azure variant via the Microsoft account (2026-10-18); query ids + `get_query_result` for long statements (2026-10-26) | Built against a fake workspace. Azure Databricks confirmed as the target (2026-10-26) |
@@ -1465,6 +1521,10 @@ get them from the original repo first.
 ## 20. Known gaps, backlog and open decisions
 
 Correctness and security gaps:
+- Connections (2026-11-19): one warehouse and at most one model per connection, by design.
+  The new screens have not been looked at in a browser yet; real platform sign-ins through
+  them, and real Claude on a connection URL, have not run. A Databricks OAuth or Snowflake
+  OAuth sign-in is entered per connection part (Microsoft sign-ins are copied in).
 - The Microsoft app in the UI ([5.4](#54-entering-the-microsoft-app-in-the-ui)): one per
   server. Without a tenant ID it is proven only at the first sign-in (in development anyone may
   enter it before then). The Microsoft check proves tenant + app + secret, not redirect URIs or
@@ -1506,9 +1566,9 @@ Correctness and security gaps:
 - Pools and per-person limits are per copy, not global.
 - No `/metrics` endpoint.
 - Untested for real: PostgreSQL under real traffic, concurrent refresh rotation.
-- CLI footgun: run from `src\` or with global Python, a CLI command uses another relative SQLite
-  path and no `.env` -> "no such table: users". Fix idea: resolve `.env` and relative paths from
-  the project root. (Run every command from the project folder.)
+- CLI footgun: run from another folder, a CLI command finds no `.env` (and no key files in
+  `.local\`). Fix idea: resolve `.env` and relative paths from the project root. (Run every
+  command from the project folder.)
 - Fixed: `POST /auth/logout` CSRF (2026-10-15).
 
 Open decisions (ask the owner; do not assume):
@@ -1521,9 +1581,17 @@ Open decisions (ask the owner; do not assume):
   are built, chosen per server by the settings. Open: which one the real account uses, and
   which role (`SNOWFLAKE_ROLE`).
 - Hide "Remove sign-in" until the reattach gap is solved? (offered, no answer)
-- Answered 2026-11-11: **multi-tenant** -- any company may sign in; one service on port 8000
-  for all platforms; each person enters their own Databricks workspace / Snowflake account;
+- Answered 2026-11-16: **one central endpoint, one container per platform** (fabric :8000,
+  databricks :8001, snowflake :8002, one connector URL each), Python 3.13, PostgreSQL from
+  `POSTGRES_*` (RDS later). Replaces "one service on port 8000" of 2026-11-11.
+- Answered 2026-11-11: **multi-tenant** -- any company may sign in; each person enters their own Databricks workspace / Snowflake account;
   Fabric may also use a service principal; no `tests/` folder in the repository.
+- Answered 2026-11-19: **connections redesign** -- each connection has its own id, one
+  warehouse, an optional Fabric semantic model, its own instructions and MCP URL, and its own
+  sign-ins per part. Claude can't pre-fill connectors (documented), so the URL is pasted once.
+  Answered 2026-11-20: the person-wide platform connectors (`/<platform>/mcp`) were removed;
+  a connection's own URL is the only way in. Open: keep the person-wide Settings instructions
+  next to the per-connection ones?
 - Write access: assumed **never** for v1.
 - An `open_settings` tool / in-Claude page ([section 3](#3-the-original-idea-and-the-answers-to-its-questions)).
 

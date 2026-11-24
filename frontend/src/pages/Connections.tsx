@@ -1,20 +1,22 @@
 /**
- * /app, My connections: what Claude can read, and editing it. Name, notes and
- * schemas are read from the database on every tool call, so a change here reaches
- * Claude on its next question without reconnecting. Adding data lives in the
- * sidebar's "Add a new connection", never on this page.
+ * /app, My connections: every connection with its own ID, warehouse, semantic model,
+ * statuses, instructions and MCP URL; Edit, Reconnect and Delete each act on that one
+ * connection only. EditConnection (one resource's name, notes, schemas, test) is used on the
+ * connection's own page.
  */
-import { Activity, ArrowLeft, CalendarDays, CircleAlert, Database, Layers, ListFilter, Pencil, Shapes, Trash2 } from "lucide-react";
+import { Activity, CalendarDays, CircleAlert, CirclePlus, Layers, ListFilter, Pencil, Plug, RotateCw, ScrollText, Shapes, Trash2 } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { Navigate, useSearchParams } from "react-router-dom";
+import { Link } from "react-router-dom";
 
 import {
+  CopyUrl,
   EmptyState,
   formatDate,
   LoadFailure,
   Loading,
   Notice,
   Page,
+  PartStatusBadge,
   PLATFORM_LABELS,
   PlatformMark,
   SchemaChips,
@@ -28,160 +30,191 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { api, useAction, useApi, type Connection, type Dashboard } from "@/lib/api";
+import { api, useAction, useApi, type Connection, type ConnectionPart, type IqConnection } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Finder, matches, SchemaDialog } from "@/pages/Setup";
 
-const KINDS = [
-  { key: "all", label: "All", short: "All" },
-  { key: "warehouse", label: "Data warehouses", short: "Warehouses" },
-  { key: "model", label: "Semantic models", short: "Models" },
-] as const;
-
-type Kind = (typeof KINDS)[number]["key"];
-
 export function MyConnections() {
-  const found = useApi<Dashboard>("/api/dashboard");
+  const found = useApi<{ connections: IqConnection[] }>("/api/iq-connections", {}, (d) =>
+    !!d?.connections.some((c) => Object.values(c.parts).some((p) => p.status === "connecting")),
+  );
   const toast = useToast();
-  const [editing, setEditing] = useState<string | null>(null);
-  const [kind, setKind] = useState<Kind>("all");
+  const action = useAction();
   const [filter, setFilter] = useState("");
-  const [search] = useSearchParams();
-  const data = found.data;
-
-  const done = (text: string) => {
-    toast(text);
-    found.reload();
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const all = found.data?.connections ?? [];
+  const shown = all.filter((c) =>
+    matches(`${c.name} ${c.id} ${c.parts.warehouse.platformLabel} ${c.parts.warehouse.workspace} ${c.parts.warehouse.item?.name ?? ""}`, filter),
+  );
+  const attention = all.filter((c) => Object.values(c.parts).some((p) => ["expired", "needs_sign_in", "failed"].includes(p.status))).length;
+  const remove = async (connection: IqConnection) => {
+    if (await action.run(() => api.delete(`/api/iq-connections/${connection.id}`))) {
+      setDeleting(null);
+      toast(`Deleted “${connection.name}”. Claude can no longer use its URL.`);
+      found.reload();
+    }
   };
 
-  // Straight after signing in (`?welcome=1`, set by the sign-in button) a person with
-  // nothing connected goes to adding data. Opened from the sidebar, this page always shows.
-  if (data && data.connections.length === 0 && search.get("welcome")) return <Navigate replace to="/app/setup" />;
-  const all = data?.connections ?? [];
-  const count = (k: Kind) => (k === "all" ? all.length : all.filter((c) => c.kind === k).length);
-  const shown = all.filter((c) => (kind === "all" || c.kind === kind) && matches(`${c.name} ${c.platform} ${c.workspace} ${c.catalog} ${c.account}`, filter));
-  const attention = all.filter((c) => c.status !== "active").length;
-  const current = all.find((c) => c.id === editing);
-
+  // The home page: always shown after signing in, also when nothing is connected yet.
   return (
-    <Page icon={<Layers />} title="My connections" hook="Everything Claude can read. Edit a connection and Claude uses the change from its next question.">
+    <Page icon={<Layers />} title="My connections" hook="Each connection has its own warehouse, optional semantic model, instructions and MCP URL. Changing one never affects another.">
       {found.error && <LoadFailure error={found.error} />}
       {found.loading && <Loading cards={3} />}
-      {data && all.length === 0 && (
-        <EmptyState icon={<ArrowLeft />} title="No connections yet">
-          Choose <strong className="text-ink">Add a new connection</strong> in the menu to connect a data warehouse and, if you like, a semantic model.
+      <Notice error={action.error} />
+      {found.data && all.length === 0 && (
+        <EmptyState icon={<Layers />} title="No connections yet">
+          <p>Connect a data warehouse and, if you like, a semantic model. Claude can then answer questions from them.</p>
+          <Button asChild size="lg" className="mt-5">
+            <Link to="/connection/new">
+              <CirclePlus /> Add a new connection
+            </Link>
+          </Button>
         </EmptyState>
       )}
-      {data && all.length > 0 && (
+      {all.length > 0 && (
         <div className="flex flex-col gap-6">
           <div className="grid grid-cols-2 gap-4 @3xl:grid-cols-4">
-            <StatTile icon={<Layers />} label="Connections" value={count("all")} />
-            <StatTile icon={<Database />} label="Data warehouses" value={count("warehouse")} tone="mint" />
-            <StatTile icon={<Shapes />} label="Semantic models" value={count("model")} />
-            <StatTile icon={<CircleAlert />} label="Need sign-in" value={attention} tone={attention ? "amber" : "mint"} />
+            <StatTile icon={<Layers />} label="Connections" value={all.length} />
+            <StatTile icon={<Plug />} label="Ready for Claude" value={all.filter((c) => c.complete).length} tone="mint" />
+            <StatTile icon={<Shapes />} label="With a semantic model" value={all.filter((c) => c.parts.model.status !== "not_configured").length} />
+            <StatTile icon={<CircleAlert />} label="Need attention" value={attention} tone={attention ? "amber" : "mint"} />
           </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div role="tablist" aria-label="Show" className="flex w-full rounded-2xl border bg-card p-1 shadow-soft sm:w-auto">
-              {KINDS.map((option) => (
-                <button
-                  key={option.key}
-                  role="tab"
-                  type="button"
-                  aria-selected={kind === option.key}
-                  onClick={() => setKind(option.key)}
-                  className={cn(
-                    "flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl px-3 py-2 text-sm font-semibold whitespace-nowrap transition sm:flex-none sm:px-3.5",
-                    kind === option.key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-ink",
-                  )}
-                >
-                  <span className="sm:hidden">{option.short}</span>
-                  <span className="hidden sm:inline">{option.label}</span>
-                  <span className={cn("rounded-full px-1.5 text-xs", kind === option.key ? "bg-primary-foreground/20" : "bg-muted")}>{count(option.key)}</span>
-                </button>
-              ))}
-            </div>
-            <Finder value={filter} onChange={setFilter} label="Find a connection" />
-          </div>
-
+          {all.length > 4 && <Finder value={filter} onChange={setFilter} label="Find a connection" />}
           {shown.length === 0 ? (
             <EmptyState icon={<ListFilter />} title="Nothing matches">
-              No connection matches what you picked. Try another filter or search.
+              No connection matches “{filter}”.
             </EmptyState>
           ) : (
-            <div className="grid gap-5 @2xl:grid-cols-2 @5xl:grid-cols-3 @[110rem]:grid-cols-4">
+            <div className="grid gap-5 @4xl:grid-cols-2 @[110rem]:grid-cols-3">
               {shown.map((connection) => (
-                <ConnectionCard key={connection.id} connection={connection} onEdit={() => setEditing(connection.id)} />
+                <ConnectionCard
+                  key={connection.id}
+                  connection={connection}
+                  confirming={deleting === connection.id}
+                  busy={action.busy}
+                  onDelete={() => setDeleting(connection.id)}
+                  onCancel={() => setDeleting(null)}
+                  onConfirm={() => remove(connection)}
+                />
               ))}
             </div>
           )}
         </div>
       )}
-      {current && (
-        <EditConnection
-          key={current.id}
-          connection={current}
-          onClose={() => setEditing(null)}
-          onChanged={done}
-          onDeleted={(text) => {
-            setEditing(null);
-            done(text);
-          }}
-        />
-      )}
     </Page>
   );
 }
 
-function ConnectionStatus({ connection }: { connection: Connection }) {
-  return <Badge variant={connection.status === "active" ? "success" : "warning"}>{connection.status === "active" ? "Connected" : "Needs sign-in"}</Badge>;
+function PartLine({ label, part }: { label: string; part: ConnectionPart }) {
+  const what = part.resource?.models.join(", ") || part.resource?.catalog || part.item?.name || "";
+  return (
+    <div className="flex items-center justify-between gap-3 text-sm">
+      <span className="flex min-w-0 items-center gap-2">
+        {part.platform ? <PlatformMark platform={part.platform} className="size-6 shrink-0 bg-transparent p-0" /> : <span className="size-6 shrink-0" />}
+        <span className="min-w-0">
+          <span className="block text-xs font-semibold text-muted-foreground">{label}</span>
+          <span className="block truncate font-semibold">
+            {part.status === "not_configured" ? "Not set up" : [part.platformLabel, part.workspace, what].filter(Boolean).join(" · ")}
+          </span>
+        </span>
+      </span>
+      <PartStatusBadge status={part.status} />
+    </div>
+  );
 }
 
-function accountOf(connection: Connection) {
-  return connection.account;
-}
-
-function ConnectionCard({ connection, onEdit }: { connection: Connection; onEdit: () => void }) {
-  const model = connection.kind === "model";
+function ConnectionCard({
+  connection,
+  confirming,
+  busy,
+  onDelete,
+  onCancel,
+  onConfirm,
+}: {
+  connection: IqConnection;
+  confirming: boolean;
+  busy: boolean;
+  onDelete: () => void;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const warehouse = connection.parts.warehouse;
+  const page = `/connection/${connection.id}/setup`;
+  const reconnect = warehouse.platform ? `${warehouse.path}/${warehouse.platform}/auth` : `/connection/${connection.id}/warehouse`;
   return (
     <article className="flex h-full min-w-0 flex-col rounded-2xl border bg-card shadow-soft transition hover:shadow-lift">
       <div className="flex items-start gap-3.5 p-5 pb-4">
-        <PlatformMark platform={connection.platform} />
+        <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-lavender text-ink">
+          <Plug className="size-5" />
+        </span>
         <div className="min-w-0 flex-1">
           <h3 className="truncate text-base font-bold" title={connection.name}>
             {connection.name}
           </h3>
-          <p className="truncate text-sm text-muted-foreground">
-            {PLATFORM_LABELS[connection.platform] ?? connection.platform}
-            {connection.workspace && ` · ${connection.workspace}`}
+          <p className="truncate font-mono text-xs text-muted-foreground" title={connection.id}>
+            {connection.id}
           </p>
         </div>
-        <ConnectionStatus connection={connection} />
+        <Badge variant={connection.complete ? "success" : "outline"}>{connection.complete ? "Ready for Claude" : "Setup not finished"}</Badge>
       </div>
-      <div className="mx-5 flex flex-col gap-2.5 rounded-xl bg-muted/70 px-4 py-3">
-        <div className="flex items-center justify-between gap-3 text-xs">
-          <span className="flex min-w-0 items-center gap-1.5 font-semibold text-ink/80">
-            {model ? <Shapes className="size-3.5 shrink-0" /> : <Database className="size-3.5 shrink-0" />}
-            <span className="truncate">{model ? connection.models.join(", ") || "Semantic model" : connection.catalog || "Warehouse"}</span>
+      <div className="mx-5 flex flex-col gap-3 rounded-xl bg-muted/70 px-4 py-3">
+        <PartLine label="Data warehouse" part={warehouse} />
+        <PartLine label="Semantic model" part={connection.parts.model} />
+        <div className="flex items-center justify-between gap-3 border-t pt-3 text-xs">
+          <span className="flex items-center gap-1.5 font-semibold text-muted-foreground">
+            <ScrollText className="size-3.5" /> Instructions
           </span>
-          <span className="shrink-0 text-muted-foreground">{model ? "Semantic model" : "Data warehouse"}</span>
+          <span className="font-semibold">{connection.instructions.useDefaults ? "IQ Connect defaults" : "Customised"}</span>
         </div>
-        {!model && (connection.schemas.length > 0 ? <SchemaChips schemas={connection.schemas} /> : <span className="text-xs text-muted-foreground">No schemas</span>)}
-        <SignedInAs account={accountOf(connection)} />
       </div>
-      <p className={cn("mx-5 mt-3 line-clamp-2 min-h-10 text-sm", connection.notes ? "text-muted-foreground" : "text-muted-foreground/60 italic")}>
-        {connection.notes || "No notes for Claude yet."}
-      </p>
-      <div className="mt-auto flex items-center justify-between gap-3 border-t px-5 py-3.5">
-        <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+      <div className="mx-5 mt-3">
+        {connection.mcpUrl ? <CopyUrl url={connection.mcpUrl} label="MCP URL" /> : <p className="text-sm text-muted-foreground/70 italic">The MCP URL appears once the setup is finished.</p>}
+      </div>
+      <div className="mt-auto flex flex-wrap items-center gap-2 border-t px-5 py-3.5">
+        <span className="mr-auto flex items-center gap-1.5 text-xs text-muted-foreground">
           <CalendarDays className="size-3.5" /> Added {formatDate(connection.createdAt)}
         </span>
-        <Button size="sm" variant="outline" onClick={onEdit}>
-          <Pencil /> Edit
-        </Button>
+        {confirming ? (
+          <>
+            <span className="text-sm font-semibold text-destructive">Delete for good?</span>
+            <Button size="sm" variant="destructive" disabled={busy} onClick={onConfirm}>
+              Yes, delete
+            </Button>
+            <Button size="sm" variant="ghost" onClick={onCancel}>
+              Keep it
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button size="sm" variant="ghost" className="text-destructive hover:bg-blush hover:text-destructive" onClick={onDelete}>
+              <Trash2 /> Delete
+            </Button>
+            {warehouse.status !== "not_configured" && (
+              <Button asChild size="sm" variant="outline">
+                <Link to={reconnect}>
+                  <RotateCw /> Reconnect
+                </Link>
+              </Button>
+            )}
+            <Button asChild size="sm">
+              <Link to={page}>
+                <Pencil /> {connection.complete ? "Edit" : "Continue setup"}
+              </Link>
+            </Button>
+          </>
+        )}
       </div>
     </article>
   );
+}
+
+function ConnectionStatus({ connection }: { connection: Connection }) {
+  const label = connection.status === "active" ? "Connected" : connection.status === "expired" ? "Expired" : "Needs sign-in";
+  return <Badge variant={connection.status === "active" ? "success" : "warning"}>{label}</Badge>;
+}
+
+function accountOf(connection: Connection) {
+  return connection.account;
 }
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
@@ -193,7 +226,7 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-function EditConnection({
+export function EditConnection({
   connection,
   onClose,
   onChanged,
@@ -302,11 +335,7 @@ function EditConnection({
                 {result.lines.map((line) => (
                   <p key={line}>{line}</p>
                 ))}
-                {result.relink && (
-                  <a className="font-semibold underline" href={`/auth/platform/entra/start?${new URLSearchParams({ next: "/app" })}`}>
-                    Sign in with Microsoft again
-                  </a>
-                )}
+                {result.relink && <p className="font-semibold">Use Reconnect on this connection to sign in again.</p>}
               </div>
             )}
           </div>

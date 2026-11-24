@@ -28,8 +28,24 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8000
     log_level: Literal["debug", "info", "warning", "error"] = "info"
-    # Any SQLAlchemy URL. SQLite for now; PostgreSQL later is just a new URL.
-    database_url: str = "sqlite:///.local/iq.db"
+    # Which connections this copy of the service answers Claude for: those whose warehouse
+    # is on this platform (fabric, databricks, snowflake), at /<platform>/mcp/<connection id>
+    # -- one container per platform behind the gateway (docker-compose.yml, README section 18).
+    # Empty: every connection, at /mcp/<connection id> (one process without Docker).
+    mcp_platform: str = ""
+    # The database: PostgreSQL from the POSTGRES_* parts below -- the compose database
+    # locally (docker compose sets the host to its "db" service; a process run without
+    # Docker reaches it on localhost:5432), Amazon RDS later (only the host, password and
+    # POSTGRES_SSLMODE=require change). DATABASE_URL, a full postgresql+psycopg:// URL,
+    # replaces the parts when set.
+    database_url: str = ""
+    postgres_host: str = "localhost"
+    postgres_port: int = 5432
+    postgres_db: str = "iq"
+    postgres_user: str = "iq"
+    postgres_password: SecretStr = SecretStr("")
+    # disable / prefer / require / verify-full (RDS: require or verify-full)
+    postgres_sslmode: str = "prefer"
     # Where the key that protects stored secrets lives. Only "local" (a key
     # file) exists today; Azure Key Vault will be added as a second option.
     key_provider: Literal["local"] = "local"
@@ -103,7 +119,7 @@ class Settings(BaseSettings):
 
     # Where /setup's "Add to Claude" opens Claude's connector settings. Only a link
     # for the person's browser: nothing here is ever fetched by the server.
-    claude_connectors_url: str = "https://claude.ai/settings/connectors"
+    claude_connectors_url: str = "https://claude.ai/customize/connectors"
     # Where "Open Claude" goes once setup is finished outside Claude's sign-in.
     claude_chat_url: str = "https://claude.ai/new"
     # The built React app (`npm run build` in frontend/). Empty = frontend/dist in the
@@ -124,9 +140,32 @@ class Settings(BaseSettings):
         return self.public_base_url
 
     @property
+    def mcp_path(self) -> str:
+        """The base path of this service's connection URLs (/<platform>/mcp, or /mcp)."""
+        return f"/{self.mcp_platform}/mcp" if self.mcp_platform else "/mcp"
+
+    @property
     def mcp_url(self) -> str:
-        """The connector URL people paste into Claude."""
-        return f"{self.public_base_url}/mcp"
+        """The base of this service's connection URLs: <this>/<connection id> is one."""
+        return f"{self.public_base_url}{self.mcp_path}"
+
+    @field_validator("mcp_platform")
+    @classmethod
+    def _platform_key(cls, value: str) -> str:
+        value = value.strip().lower()
+        if value and not re.fullmatch(r"[a-z][a-z0-9_]*", value):
+            raise ValueError("MCP_PLATFORM must be a platform key such as fabric, databricks "
+                             "or snowflake (or empty for every platform)")
+        return value
+
+    @field_validator("postgres_sslmode")
+    @classmethod
+    def _sslmode(cls, value: str) -> str:
+        value = value.strip().lower()
+        allowed = {"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
+        if value not in allowed:
+            raise ValueError("POSTGRES_SSLMODE must be one of " + ", ".join(sorted(allowed)))
+        return value
 
     @property
     def entra_configured(self) -> bool:
@@ -270,7 +309,24 @@ class Settings(BaseSettings):
         if bool(self.entra_client_id) != bool(self.entra_client_secret.get_secret_value()):
             raise ValueError("Set both ENTRA_CLIENT_ID and ENTRA_CLIENT_SECRET, or neither "
                              "(then enter them in the setup UI)")
+        self.database_url = self.database_url.strip() or self._assembled_database_url()
+        if not self.database_url.startswith("postgresql"):
+            raise ValueError("DATABASE_URL must be a PostgreSQL URL "
+                             "(postgresql+psycopg://user:password@host:5432/iq)")
         return self
+
+    def _assembled_database_url(self) -> str:
+        password = self.postgres_password.get_secret_value()
+        if not password:
+            raise ValueError("POSTGRES_PASSWORD is empty: add the database password to .env")
+        from sqlalchemy.engine import URL
+
+        # URL.create quotes any character in the password, so it is pasted as it is.
+        return URL.create(
+            "postgresql+psycopg", username=self.postgres_user.strip(), password=password,
+            host=self.postgres_host.strip(), port=self.postgres_port,
+            database=self.postgres_db.strip(), query={"sslmode": self.postgres_sslmode},
+        ).render_as_string(hide_password=False)
 
 
 def _host_set(value: str) -> frozenset[str]:

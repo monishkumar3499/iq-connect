@@ -13,10 +13,7 @@ config = context.config
 # migration_config), so the migrations always run against the service's database.
 url = config.get_main_option("sqlalchemy.url") or get_settings().database_url
 
-# render_as_batch: SQLite cannot ALTER most things in place, so Alembic copies
-# the table instead. On other databases it emits ordinary ALTERs. Keeping it
-# on everywhere means one set of migration files works on every database.
-COMMON = {"target_metadata": Base.metadata, "render_as_batch": True, "compare_type": True}
+COMMON = {"target_metadata": Base.metadata, "compare_type": True}
 
 
 def run_offline() -> None:

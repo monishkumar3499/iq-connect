@@ -1,30 +1,14 @@
 /**
- * Add a new connection, steps 1-5: platform, workspace, warehouses, the optional
- * semantic-model question, and the models. Every resource connects on its own;
- * a failure shows on its card with Retry and never touches the others.
- *
- * A person's warehouses all live on one platform: once they have one, step 1 is
- * skipped and adding more starts from that platform's workspaces. Semantic models
- * always come from Microsoft Fabric. Every step has Back to the step before it --
- * worked out here, not from browser history, which holds the sign-in pages.
+ * Setting up one part of a connection: its warehouse (platform -> sign in -> workspace ->
+ * one warehouse) or its optional semantic model (Microsoft Fabric: sign in -> workspace ->
+ * one model). Every screen works for the connection and part in its address
+ * (/connection/<id>/warehouse/<platform>/..., /connection/<id>/semantic-model/fabric/...)
+ * and sends that to the API, so nothing here touches another part or another connection.
+ * The connection's own page (/connection/<id>/setup) is the hub every step returns to.
  */
-import {
-  ArrowRight,
-  Building2,
-  Check,
-  CircleCheck,
-  CirclePlus,
-  Database,
-  Lightbulb,
-  ListFilter,
-  RotateCw,
-  Search,
-  Shapes,
-  Sparkles,
-  Trash2,
-} from "lucide-react";
+import { ArrowRight, Building2, Check, CircleCheck, Database, Lightbulb, ListFilter, RotateCw, Search, Shapes, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useParams, useSearchParams } from "react-router-dom";
 
 import {
   AccountCard,
@@ -46,41 +30,28 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import {
-  api,
-  go,
-  useAction,
-  useApi,
-  useFlow,
-  withFlow,
-  type Item,
-  type Models,
-  type PlatformList,
-  type Resource,
-  type Warehouses,
-  type Workspaces,
-} from "@/lib/api";
+import { api, useAction, useApi, type Item, type Models, type PartKind, type PlatformList, type Resource, type Warehouses, type Workspaces } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 const connecting = (resources?: Resource[]) => !!resources?.some((r) => r.item?.status === "connecting");
 
-// --- where Back goes ----------------------------------------------------------------------
-
-/**
- * Leaving the setup from its first step: back to Claude's request inside its sign-in;
- * otherwise no Back link -- My connections is in the sidebar.
- */
-export function useExit(): Back | null {
-  const flow = useFlow();
-  return flow ? { to: withFlow("/connect", flow), label: "Back to Claude's request" } : null;
-}
-
-/** The step before the workspaces: the platform, unless the platform is already settled. */
-function useBeforeWorkspaces(): Back | null {
-  const flow = useFlow();
-  const exit = useExit();
-  const found = useApi<PlatformList>("/api/setup/platforms");
-  return found.data?.warehousePlatform ? exit : { to: withFlow("/app/setup", flow), label: "Back to platforms" };
+/** Where this screen sits: the connection, its part and platform, all from the address. */
+export function useConn() {
+  const { id = "", part: partPath = "warehouse", platform = "" } = useParams();
+  const part: PartKind = partPath === "semantic-model" ? "model" : "warehouse";
+  const path = part === "model" ? "semantic-model" : "warehouse";
+  const base = `/connection/${id}/${path}`;
+  const q = { conn: id, part };
+  return {
+    id,
+    part,
+    platform: part === "model" ? "fabric" : platform,
+    base,
+    hub: `/connection/${id}/setup`,
+    q,
+    /** An API path with this connection part in its query (POST bodies stay plain). */
+    at: (apiPath: string) => `${apiPath}?${new URLSearchParams(q)}`,
+  };
 }
 
 /** A search box for long lists. */
@@ -95,28 +66,34 @@ export function Finder({ value, onChange, label }: { value: string; onChange: (v
 
 export const matches = (text: string, filter: string) => text.toLowerCase().includes(filter.trim().toLowerCase());
 
-// --- 1: platform -------------------------------------------------------------------------
+// --- the warehouse's platform -------------------------------------------------------------
 
 const GOOD_TO_KNOW = [
-  "All your data warehouses live on one platform: you pick it once, and adding more continues there.",
-  "Semantic models always come from Microsoft Fabric, whichever platform your warehouses are on.",
-  "Claude only ever reads, and only what your own account can see.",
+  "Each connection has one data warehouse, on the platform you pick here, and its own sign-in.",
+  "A semantic model (Microsoft Fabric) can be added to any connection afterwards, whichever platform its warehouse is on.",
+  "Claude only ever reads, and only what this connection's sign-in can see.",
 ];
 
-export function Platforms() {
-  const flow = useFlow();
-  const exit = useExit();
-  const found = useApi<PlatformList>("/api/setup/platforms");
-  const settled = found.data?.platforms.find((p) => p.key === found.data?.warehousePlatform && p.available);
+/** What each platform gives Claude, under its card on the platform page. */
+const PLATFORM_NOTES: Record<string, string> = {
+  fabric:
+    "Warehouses in your Fabric workspaces, queried with read-only T-SQL, plus Power BI semantic models with their published measures (read-only DAX).",
+  databricks:
+    "Unity Catalog tables and views in your Databricks workspace (Azure, AWS or GCP), queried with read-only SQL through one of your SQL warehouses.",
+  snowflake:
+    "Databases and schemas in your Snowflake account, queried with read-only SQL through a warehouse, always in one fixed role.",
+};
 
-  if (settled) return <Navigate replace to={withFlow(`/app/setup/${settled.key}`, flow)} />;
+export function Platforms() {
+  const { base, hub } = useConn();
+  const found = useApi<PlatformList>("/api/setup/platforms");
   return (
     <Page
-      back={exit}
-      icon={<CirclePlus />}
-      eyebrow="Add a new connection"
-      title="Where does your data live?"
-      hook="Pick the platform your data warehouses are on. You sign in with your own account, so Claude sees exactly what you can."
+      back={{ to: hub, label: "Back to the connection" }}
+      icon={<Database />}
+      eyebrow="Data warehouse"
+      title="Where does the warehouse live?"
+      hook="Pick the platform of this connection's data warehouse. You sign in with your own account, so Claude sees exactly what you can."
       step="platform"
       aside={
         <>
@@ -135,42 +112,46 @@ export function Platforms() {
       }
     >
       {found.error && <LoadFailure error={found.error} />}
-      {found.loading && <Loading cards={4} />}
-      <div className="grid gap-5 @xl:grid-cols-2">
+      {found.loading && <Loading cards={3} />}
+      {/* One platform per row, full width: no empty half-row with an odd number of platforms. */}
+      <div className="grid gap-4">
         {found.data?.platforms.map((platform) => {
-          const next = withFlow(`/app/setup/${platform.key}`, flow);
+          const next = `${base}/${platform.key}`;
           const to = platform.setupUrl ? `${platform.setupUrl}?${new URLSearchParams({ next })}` : platform.available ? next : "";
           const body = (
             <>
-              <div className="flex items-start justify-between gap-3">
-                <PlatformMark platform={platform.key} className="size-14 rounded-2xl p-3" />
-                {to ? (
-                  <span className="grid size-10 place-items-center rounded-full bg-lavender text-ink transition group-hover:bg-primary group-hover:text-primary-foreground">
-                    <ArrowRight className="size-4" />
-                  </span>
-                ) : (
-                  <Badge variant="outline">{platform.whyNot}</Badge>
-                )}
-              </div>
-              <div>
-                <div className="text-lg font-bold">{platform.label}</div>
-                <div className="mt-1 text-sm text-muted-foreground">{platform.setupUrl ? platform.whyNot : platform.how}</div>
-              </div>
-              <div className="mt-auto flex flex-wrap gap-2 border-t pt-4">
-                <Badge variant="default">
-                  <Database /> Data warehouses
-                </Badge>
-                {platform.key === "fabric" && (
+              <PlatformMark platform={platform.key} className="size-14 shrink-0 rounded-2xl p-3" />
+              <div className="flex min-w-0 flex-1 flex-col gap-3">
+                <div>
+                  <div className="text-lg font-bold">{platform.label}</div>
+                  <p className="mt-1 text-sm text-ink/80">{PLATFORM_NOTES[platform.key] ?? ""}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">Sign in with: {platform.setupUrl ? platform.whyNot : platform.how}</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
                   <Badge variant="default">
-                    <Shapes /> Semantic models
+                    <Database /> Data warehouses
                   </Badge>
-                )}
+                  {platform.key === "fabric" && (
+                    <Badge variant="default">
+                      <Shapes /> Semantic models
+                    </Badge>
+                  )}
+                </div>
               </div>
+              {to ? (
+                <span className="grid size-10 shrink-0 place-items-center self-center rounded-full bg-lavender text-ink transition group-hover:bg-primary group-hover:text-primary-foreground">
+                  <ArrowRight className="size-4" />
+                </span>
+              ) : (
+                <Badge variant="outline" className="self-center">
+                  {platform.whyNot}
+                </Badge>
+              )}
             </>
           );
-          const tile = "group flex h-full min-w-0 flex-col gap-4 rounded-2xl border bg-card p-6 shadow-soft transition";
+          const tile = "group flex w-full min-w-0 items-start gap-5 rounded-2xl border bg-card p-6 shadow-soft transition";
           return to ? (
-            <Link key={platform.key} to={to} className={cn(tile, "hover:-translate-y-1 hover:border-ink/25 hover:shadow-lift")}>
+            <Link key={platform.key} to={to} className={cn(tile, "hover:-translate-y-0.5 hover:border-ink/25 hover:shadow-lift")}>
               {body}
             </Link>
           ) : (
@@ -184,32 +165,29 @@ export function Platforms() {
   );
 }
 
-// --- 2: sign in, workspace ---------------------------------------------------------------
+// --- workspace ----------------------------------------------------------------------------
 
 export function WorkspacePicker() {
-  const { platform = "" } = useParams();
-  const [search] = useSearchParams();
-  const flow = useFlow();
-  const then = search.get("then") === "models" ? "models" : "";
-  const found = useApi<Workspaces>(`/api/setup/${platform}/workspaces`, { flow, then });
-  const beforeWorkspaces = useBeforeWorkspaces();
+  const { part, platform, base, hub, q } = useConn();
+  const found = useApi<Workspaces>(`/api/setup/${platform}/workspaces`, q);
   const [filter, setFilter] = useState("");
-  const page = (id: string) => withFlow(`/app/setup/${platform}/ws/${encodeURIComponent(id)}/${then || "warehouses"}`, flow);
+  const page = (id: string) => `${base}/${platform}/ws/${encodeURIComponent(id)}`;
   const data = found.data;
+  const model = part === "model";
 
   if (data?.workspaces.length === 1 && !data.addUrl) return <Navigate replace to={page(data.workspaces[0].id)} />;
   const shown = data?.workspaces.filter((w) => matches(`${w.name} ${w.detail}`, filter)) ?? [];
   return (
     <Page
-      back={then ? { to: withFlow("/app/setup/semantic-models", flow), label: "Back to semantic models" } : beforeWorkspaces}
+      back={model ? { to: hub, label: "Back to the connection" } : { to: base, label: "Back to platforms" }}
       icon={<Building2 />}
-      eyebrow={then ? "Semantic models · Microsoft Fabric" : `Add a new connection · ${data?.platform.label ?? ""}`}
+      eyebrow={model ? "Semantic model · Microsoft Fabric" : `Data warehouse · ${data?.platform.label ?? ""}`}
       title={platform === "snowflake" ? "Choose an account" : "Choose a workspace"}
-      hook={then ? "Which workspace holds the semantic model?" : "Pick the workspace that holds your data warehouses."}
-      step={then ? "models" : "workspace"}
+      hook={model ? "Which workspace holds the semantic model?" : "Pick the workspace that holds the data warehouse."}
+      step={model ? "models" : "workspace"}
       aside={
         <>
-          <SetupSteps current={then ? "models" : "workspace"} />
+          <SetupSteps current={model ? "models" : "workspace"} />
           {data && <AccountCard platform={data.platform.key} platformLabel={data.platform.label} account={data.platform.account} />}
         </>
       }
@@ -218,7 +196,7 @@ export function WorkspacePicker() {
       {found.loading && <Loading cards={4} />}
       {data && data.workspaces.length === 0 && (
         <EmptyState icon={<Building2 />} title="No workspaces here">
-          Your account can't see any workspaces on {data.platform.label}. Ask your administrator for access.
+          This sign-in can't see any workspaces on {data.platform.label}. Ask your administrator for access, or sign in with another account.
         </EmptyState>
       )}
       {data && data.workspaces.length > 6 && (
@@ -252,10 +230,10 @@ export function WorkspacePicker() {
             className="group flex h-full min-w-0 items-center gap-4 rounded-2xl border border-dashed bg-card/60 p-5 transition hover:border-ink/25 hover:bg-card"
           >
             <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-lavender text-ink">
-              <CirclePlus className="size-5" />
+              <Building2 className="size-5" />
             </span>
             <div className="min-w-0 flex-1">
-              <div className="truncate font-bold">Add another {platform === "snowflake" ? "account" : "workspace"}</div>
+              <div className="truncate font-bold">Use another {platform === "snowflake" ? "account" : "workspace"}</div>
               <div className="truncate text-sm text-muted-foreground">Sign in to another one of yours</div>
             </div>
           </Link>
@@ -266,8 +244,9 @@ export function WorkspacePicker() {
   );
 }
 
-// --- the picker both warehouses and models use ----------------------------------------------
+// --- one warehouse, or one model ------------------------------------------------------------
 
+/** Pick one resource and connect it. The part holds one: connecting another replaces it. */
 function ResourcePicker({
   kind,
   resources,
@@ -275,31 +254,27 @@ function ResourcePicker({
   onItem,
   extra,
   busy,
-  next,
+  done,
 }: {
-  kind: "warehouse" | "model";
+  kind: PartKind;
   resources: Resource[];
-  onConnect: (ids: string[]) => Promise<void>;
+  onConnect: (id: string) => Promise<void>;
   onItem: (item: Item, action: "retry" | "remove") => Promise<void>;
   extra?: (resource: Resource) => React.ReactNode;
   busy: boolean;
-  next: { to: string; label: string };
+  done: Back;
 }) {
-  const [picked, setPicked] = useState<string[]>([]);
+  const [picked, setPicked] = useState("");
   const [filter, setFilter] = useState("");
-  const toggle = (id: string) => setPicked((now) => (now.includes(id) ? now.filter((x) => x !== id) : [...now, id]));
-  const free = (r: Resource) => r.item?.status !== "connected" && r.item?.status !== "connecting";
   const shown = resources.filter((r) => matches(`${r.name} ${r.detail}`, filter));
-  const available = shown.filter(free).map((r) => r.id);
-  const allPicked = available.length > 0 && available.every((id) => picked.includes(id));
-  const connected = resources.filter((r) => r.item?.status === "connected").length;
+  const connected = resources.find((r) => r.item?.status === "connected");
   const Icon = kind === "model" ? Shapes : Database;
   const noun = kind === "model" ? "semantic model" : "warehouse";
 
   if (resources.length === 0) {
     return (
       <EmptyState icon={<Icon />} title={`No ${noun}s here`}>
-        Your account can't use any {noun} in this workspace yet.
+        This sign-in can't use any {noun} in this workspace yet.
       </EmptyState>
     );
   }
@@ -311,26 +286,25 @@ function ResourcePicker({
         ) : (
           <span className="text-sm text-muted-foreground">
             {resources.length} {noun}
-            {resources.length === 1 ? "" : "s"} you can use
+            {resources.length === 1 ? "" : "s"} you can use · pick one
           </span>
         )}
-        {available.length > 1 && (
-          <Button variant="ghost" size="sm" onClick={() => setPicked(allPicked ? [] : available)}>
-            {allPicked ? "Clear selection" : "Select all available"}
-          </Button>
-        )}
       </div>
-      <div className="grid gap-4 @xl:grid-cols-2">
+      <div className="grid gap-4 @xl:grid-cols-2" role="radiogroup" aria-label={`Choose a ${noun}`}>
         {shown.map((resource) => {
           const item = resource.item;
-          const selectable = free(resource);
-          const ticked = picked.includes(resource.id);
+          const selectable = item?.status !== "connected" && item?.status !== "connecting";
+          const ticked = picked === resource.id;
           return (
             <div
               key={resource.id}
-              onClick={selectable ? () => toggle(resource.id) : undefined}
+              role="radio"
+              aria-checked={ticked}
+              tabIndex={selectable ? 0 : -1}
+              onClick={selectable ? () => setPicked(resource.id) : undefined}
+              onKeyDown={(event) => selectable && (event.key === " " || event.key === "Enter") && setPicked(resource.id)}
               className={cn(
-                "flex h-full min-w-0 flex-col gap-4 rounded-2xl border bg-card p-5 shadow-soft transition",
+                "flex h-full min-w-0 flex-col gap-4 rounded-2xl border bg-card p-5 shadow-soft transition outline-none focus-visible:ring-4 focus-visible:ring-primary/20",
                 selectable && "cursor-pointer hover:border-ink/25 hover:shadow-lift",
                 ticked && "border-primary/60 ring-4 ring-primary/15",
                 item?.status === "connected" && "border-mint-ink/30",
@@ -338,15 +312,9 @@ function ResourcePicker({
               )}
             >
               <div className="flex items-start gap-3.5">
-                {selectable ? (
-                  <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-muted">
-                    <Checkbox checked={ticked} onClick={(event) => event.stopPropagation()} onCheckedChange={() => toggle(resource.id)} aria-label={resource.name} />
-                  </span>
-                ) : (
-                  <span className={cn("grid size-11 shrink-0 place-items-center rounded-xl", item?.status === "connected" ? "bg-mint text-mint-ink" : "bg-lavender text-ink")}>
-                    <Icon className="size-5" />
-                  </span>
-                )}
+                <span className={cn("grid size-11 shrink-0 place-items-center rounded-xl", item?.status === "connected" ? "bg-mint text-mint-ink" : ticked ? "bg-primary text-primary-foreground" : "bg-lavender text-ink")}>
+                  {ticked ? <Check className="size-5" /> : <Icon className="size-5" />}
+                </span>
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-base font-bold">{resource.name}</div>
                   <div className="truncate text-sm text-muted-foreground">{resource.detail}</div>
@@ -380,28 +348,31 @@ function ResourcePicker({
       {filter && shown.length === 0 && <p className="mt-2 text-sm text-muted-foreground">Nothing matches “{filter}”.</p>}
       <div className="sticky bottom-4 z-10 mt-8 flex flex-wrap items-center gap-3 rounded-2xl border bg-card/95 p-3 pl-5 shadow-float backdrop-blur">
         <span className="mr-auto flex items-center gap-2 text-sm text-muted-foreground">
-          {picked.length > 0 ? (
+          {picked ? (
             <>
-              <strong className="text-ink">{picked.length}</strong> selected
+              <strong className="text-ink">{resources.find((r) => r.id === picked)?.name}</strong> selected
+              {connected && " · replaces the one connected now"}
+            </>
+          ) : connected ? (
+            <>
+              <CircleCheck className="size-4 text-mint-ink" /> <strong className="text-ink">{connected.name}</strong> is connected
             </>
           ) : (
-            <>
-              <CircleCheck className="size-4 text-mint-ink" /> {connected} connected · tick more to add them
-            </>
+            <>Pick one {noun}</>
           )}
         </span>
         <Button
-          disabled={busy || picked.length === 0}
+          disabled={busy || !picked}
           onClick={async () => {
             await onConnect(picked);
-            setPicked([]);
+            setPicked("");
           }}
         >
-          Connect selected {picked.length > 0 && `(${picked.length})`}
+          {busy ? "Connecting…" : `Connect ${noun}`}
         </Button>
-        <Button asChild variant="outline">
-          <Link to={next.to}>
-            {next.label} <ArrowRight />
+        <Button asChild variant={connected ? "default" : "outline"}>
+          <Link to={done.to}>
+            {done.label} <ArrowRight />
           </Link>
         </Button>
       </div>
@@ -411,52 +382,50 @@ function ResourcePicker({
 
 function useItemAction(reload: () => void) {
   const action = useAction();
-  const flow = useFlow();
   const onItem = async (item: Item, verb: "retry" | "remove") => {
-    await action.run(() => api.post(`/api/setup/items/${item.id}/${verb}`, { flow }));
+    await action.run(() => api.post(`/api/setup/items/${item.id}/${verb}`));
     reload();
   };
   return { action, onItem };
 }
 
-// --- 3: warehouses -----------------------------------------------------------------------------
+/** The warehouses (warehouse part) or semantic models (model part) of one workspace. */
+export function ResourceStep() {
+  const { part } = useConn();
+  return part === "model" ? <ModelsStep /> : <WarehousesStep />;
+}
 
-export function WarehousesStep() {
-  const { platform = "", workspace = "" } = useParams();
+function WarehousesStep() {
+  const { platform, base, hub, q, at } = useConn();
+  const { workspace = "" } = useParams();
   const [search, setSearch] = useSearchParams();
-  const flow = useFlow();
-  const base = `/api/setup/${platform}/ws/${encodeURIComponent(workspace)}/warehouses`;
-  const found = useApi<Warehouses>(base, { flow, catalog: search.get("catalog") ?? "" }, (d) => connecting(d?.warehouses));
+  const path = `/api/setup/${platform}/ws/${encodeURIComponent(workspace)}/warehouses`;
+  const found = useApi<Warehouses>(path, { ...q, catalog: search.get("catalog") ?? "" }, (d) => connecting(d?.warehouses));
   const { action, onItem } = useItemAction(found.reload);
-  const beforeWorkspaces = useBeforeWorkspaces();
   const [schemasOf, setSchemasOf] = useState<Resource | null>(null);
   const data = found.data;
   const catalogLabel = platform === "snowflake" ? "Database" : "Catalog";
 
-  const connect = async (ids: string[]) => {
-    const done = await action.run(() => api.post<Warehouses>(base, { ids, catalog: data?.catalog ?? "", flow }));
+  const connect = async (id: string) => {
+    const done = await action.run(() => api.post<Warehouses>(at(path), { id, catalog: data?.catalog ?? "" }));
     if (done) found.setData(done);
   };
   // With one workspace the picker was skipped, so Back skips it too.
-  const back = data && !data.workspace.only ? { to: withFlow(`/app/setup/${platform}`, flow), label: "Back to workspaces" } : beforeWorkspaces;
+  const back = data && !data.workspace.only ? { to: `${base}/${platform}`, label: "Back to workspaces" } : { to: base, label: "Back to platforms" };
 
   return (
     <Page
       back={back}
       icon={<Database />}
-      eyebrow={data ? `${data.platform.label} · ${data.workspace.name}` : "Add a new connection"}
-      title="Choose data warehouses"
-      hook="Tick the ones Claude may read and connect them. Each is checked with your sign-in before it turns green."
+      eyebrow={data ? `Data warehouse · ${data.platform.label} · ${data.workspace.name}` : "Data warehouse"}
+      title="Choose the data warehouse"
+      hook="One warehouse per connection. It is checked with this connection's sign-in before it turns green."
       step="warehouses"
       actions={
         data?.platform.hasCatalogs && data.catalogs.length > 0 ? (
           <label className="flex items-center gap-3 rounded-2xl border bg-card py-1.5 pr-1.5 pl-4 text-sm font-semibold shadow-soft">
             {catalogLabel}
-            <select
-              value={data.catalog}
-              onChange={(event) => setSearch(new URLSearchParams({ catalog: event.target.value, ...(flow ? { flow } : {}) }))}
-              className="h-9 rounded-xl border bg-background px-3 font-medium"
-            >
+            <select value={data.catalog} onChange={(event) => setSearch(new URLSearchParams({ catalog: event.target.value }))} className="h-9 rounded-xl border bg-background px-3 font-medium">
               {data.catalogs.map((catalog) => (
                 <option key={catalog}>{catalog}</option>
               ))}
@@ -492,16 +461,16 @@ export function WarehousesStep() {
                 <ListFilter /> Limit schemas
               </Button>
             )}
-            next={{ to: withFlow("/app/setup/semantic-models", flow), label: "Next" }}
+            done={{ to: hub, label: "Continue" }}
           />
           {schemasOf && (
             <SchemaDialog
               name={schemasOf.name}
-              load={`${base}/${encodeURIComponent(schemasOf.id)}/schemas`}
-              params={{ flow, catalog: data.catalog }}
+              load={`${path}/${encodeURIComponent(schemasOf.id)}/schemas`}
+              params={{ ...q, catalog: data.catalog }}
               onClose={() => setSchemasOf(null)}
               onSave={async (schemas) => {
-                const done = await api.post<Warehouses>(`${base}/${encodeURIComponent(schemasOf.id)}/schemas`, { schemas, catalog: data.catalog, flow });
+                const done = await api.post<Warehouses>(at(`${path}/${encodeURIComponent(schemasOf.id)}/schemas`), { schemas, catalog: data.catalog });
                 found.setData(done);
                 const item = done.warehouses.find((w) => w.id === schemasOf.id)?.item;
                 return item?.status === "failed" ? item.error || "That warehouse couldn't be checked." : null;
@@ -509,6 +478,54 @@ export function WarehousesStep() {
             />
           )}
         </>
+      )}
+    </Page>
+  );
+}
+
+function ModelsStep() {
+  const { platform, base, hub, q, at } = useConn();
+  const { workspace = "" } = useParams();
+  const path = `/api/setup/${platform}/ws/${encodeURIComponent(workspace)}/models`;
+  const found = useApi<Models>(path, q, (d) => connecting(d?.models));
+  const { action, onItem } = useItemAction(found.reload);
+  const data = found.data;
+
+  return (
+    <Page
+      back={data && !data.workspace.only ? { to: `${base}/${platform}`, label: "Back to workspaces" } : { to: hub, label: "Back to the connection" }}
+      icon={<Shapes />}
+      eyebrow={data ? `Semantic model · ${data.workspace.name}` : "Semantic model"}
+      title="Choose the semantic model"
+      hook="Optional, from Microsoft Fabric. It is checked with a read-only query before it turns green, and keeps its own sign-in."
+      step="models"
+      aside={
+        <>
+          <SetupSteps current="models" />
+          {data && <AccountCard platform={data.platform.key} platformLabel={data.platform.label} account={data.platform.account} />}
+          {data?.platform.modelNote && (
+            <Panel title="About this list" icon={<Lightbulb />}>
+              <p className="text-sm text-muted-foreground">{data.platform.modelNote}</p>
+            </Panel>
+          )}
+        </>
+      }
+    >
+      {found.error && <LoadFailure error={found.error} />}
+      {found.loading && <Loading cards={2} />}
+      <Notice error={action.error} />
+      {data && (
+        <ResourcePicker
+          kind="model"
+          resources={data.models}
+          busy={action.busy}
+          onItem={onItem}
+          onConnect={async (id) => {
+            const done = await action.run(() => api.post<Models>(at(path), { id }));
+            if (done) found.setData(done);
+          }}
+          done={{ to: hub, label: "Continue" }}
+        />
       )}
     </Page>
   );
@@ -603,140 +620,5 @@ export function SchemaDialog({
         )}
       </DialogContent>
     </Dialog>
-  );
-}
-
-// --- 4: the semantic-model question, and the models ------------------------------------------
-
-const WHY_MODELS =
-  "Semantic models provide business definitions, relationships and DAX measures that complement warehouse data. Connecting a model lets Claude cross-check warehouse results against governed business measures, perform reconciliation and produce more reliable, context-aware answers.";
-
-const MODEL_GAINS = ["Business definitions and DAX measures", "Relationships between tables", "Reconcile warehouse numbers against governed measures"];
-
-export function ModelsQuestion() {
-  const flow = useFlow();
-  const navigate = useNavigate();
-  const found = useApi<{ setupUrl: string; account: string; connected: string[]; warehousePlatform: string | null }>("/api/setup/question", { flow });
-  const settled = found.data?.warehousePlatform;
-  const yes = () => {
-    const next = withFlow("/app/setup/fabric", flow, { then: "models" });
-    if (found.data?.setupUrl) go(`${found.data.setupUrl}?${new URLSearchParams({ next })}`);
-    else navigate(next);
-  };
-  return (
-    <Page
-      back={settled ? { to: withFlow(`/app/setup/${settled}`, flow), label: "Back to data warehouses" } : { to: withFlow("/app/setup", flow), label: "Back to platforms" }}
-      icon={<Shapes />}
-      eyebrow="Add a new connection · Optional"
-      title="Add a semantic model too?"
-      hook="Your warehouses stay connected either way. You can add a model later from Add a new connection."
-      step="models"
-      aside={
-        <>
-          <SetupSteps current="models" />
-          {found.data && <AccountCard platform="fabric" platformLabel="Microsoft Fabric" account={found.data.account} />}
-        </>
-      }
-    >
-      {found.error && <LoadFailure error={found.error} />}
-      <div className="grid gap-5 @3xl:grid-cols-[1.6fr_1fr]">
-        <div className="flex h-full flex-col gap-6 rounded-2xl border bg-linear-to-br from-card via-card to-lavender p-7 shadow-soft">
-          <div className="flex items-center gap-4">
-            <span className="grid size-14 shrink-0 place-items-center rounded-2xl bg-primary text-primary-foreground">
-              <Sparkles className="size-7" />
-            </span>
-            <div>
-              <h2 className="text-xl font-bold">Yes, connect a semantic model</h2>
-              <p className="flex items-center gap-2 text-sm text-muted-foreground">
-                <PlatformMark platform="fabric" className="size-5 bg-transparent p-0" /> Microsoft Fabric
-              </p>
-            </div>
-          </div>
-          <p className="text-[0.95rem] leading-relaxed text-muted-foreground">{WHY_MODELS}</p>
-          <ul className="grid gap-2">
-            {MODEL_GAINS.map((gain) => (
-              <li key={gain} className="flex gap-2.5 rounded-xl bg-card/80 px-3.5 py-2.5 text-sm font-semibold text-ink ring-1 ring-border">
-                <Check className="mt-0.5 size-4 shrink-0 text-mint-ink" /> {gain}
-              </li>
-            ))}
-          </ul>
-          {found.data && found.data.connected.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2 text-sm">
-              <span className="text-muted-foreground">Already connected:</span>
-              {found.data.connected.map((name) => (
-                <Badge key={name} variant="success">
-                  {name}
-                </Badge>
-              ))}
-            </div>
-          )}
-          <Button size="lg" className="mt-auto self-start" onClick={yes} disabled={found.loading}>
-            Connect semantic models <ArrowRight />
-          </Button>
-        </div>
-        <div className="flex h-full flex-col gap-5 rounded-2xl border bg-card/70 p-7">
-          <span className="grid size-14 place-items-center rounded-2xl bg-muted text-ink/60">
-            <Database className="size-7" />
-          </span>
-          <div>
-            <h2 className="text-xl font-bold">Not now</h2>
-            <p className="mt-2 text-[0.95rem] text-muted-foreground">Claude works with your data warehouses alone. Review what you've connected next.</p>
-          </div>
-          <Button asChild size="lg" variant="outline" className="mt-auto self-start">
-            <Link to={withFlow("/app/setup/review", flow)}>Skip for now</Link>
-          </Button>
-        </div>
-      </div>
-    </Page>
-  );
-}
-
-export function ModelsStep() {
-  const { platform = "", workspace = "" } = useParams();
-  const flow = useFlow();
-  const base = `/api/setup/${platform}/ws/${encodeURIComponent(workspace)}/models`;
-  const found = useApi<Models>(base, { flow }, (d) => connecting(d?.models));
-  const { action, onItem } = useItemAction(found.reload);
-  const data = found.data;
-  const question = { to: withFlow("/app/setup/semantic-models", flow), label: "Back to semantic models" };
-
-  if (found.error?.code === "no_models") return <Navigate replace to={question.to} />;
-  return (
-    <Page
-      back={data && !data.workspace.only ? { to: withFlow(`/app/setup/${platform}`, flow, { then: "models" }), label: "Back to workspaces" } : question}
-      icon={<Shapes />}
-      eyebrow={data ? `${data.platform.label} · ${data.workspace.name}` : "Semantic models"}
-      title="Choose semantic models"
-      hook="Each model becomes its own connection, checked with a read-only query before it turns green."
-      step="models"
-      aside={
-        <>
-          <SetupSteps current="models" />
-          {data && <AccountCard platform={data.platform.key} platformLabel={data.platform.label} account={data.platform.account} />}
-          {data?.platform.modelNote && (
-            <Panel title="About this list" icon={<Lightbulb />}>
-              <p className="text-sm text-muted-foreground">{data.platform.modelNote}</p>
-            </Panel>
-          )}
-        </>
-      }
-    >
-      {found.error && <LoadFailure error={found.error} />}
-      {found.loading && <Loading cards={2} />}
-      <Notice error={action.error} />
-      {data && (
-        <ResourcePicker
-          kind="model"
-          resources={data.models}
-          busy={action.busy}
-          onItem={onItem}
-          onConnect={async (ids) => {
-            const done = await action.run(() => api.post<Models>(base, { ids, flow }));
-            if (done) found.setData(done);
-          }}
-          next={{ to: withFlow("/app/setup/review", flow), label: "Next: review" }}
-        />
-      )}
-    </Page>
   );
 }

@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
-// --- types (mirror backend/core/web/setup.py and account.py) -------------------------
+// --- types (mirror backend/core/web/setup.py, iq_connections.py and account.py) ------
 
 export type Status = "pending" | "connecting" | "connected" | "failed";
 
@@ -21,14 +21,11 @@ export interface Session {
   csrf?: string;
   isAdmin?: boolean;
   claude: { app: string } | null;
-  mcpUrl: string;
   connectorsUrl: string;
 }
 
 export interface PlatformList {
   platforms: PlatformStatus[];
-  /** Where the person's warehouses already are: more are added there, not elsewhere. */
-  warehousePlatform: string | null;
 }
 
 export interface PlatformStatus {
@@ -70,7 +67,6 @@ export interface Item {
   id: string;
   kind: "warehouse" | "model";
   platform: string;
-  platformLabel: string;
   workspaceId: string;
   workspaceName: string;
   resourceId: string;
@@ -119,12 +115,53 @@ export interface Models {
   models: Resource[];
 }
 
-export interface SetupStatus {
-  items: Item[];
-  counts: Record<Status, number>;
-  active: number;
-  expired: boolean;
-  ready: boolean;
+/** One part of a connection: its warehouse, or its (optional, Fabric) semantic model. */
+export type PartKind = "warehouse" | "model";
+
+export type PartStatus = "active" | "expired" | "needs_sign_in" | "failed" | "connecting" | "pending" | "not_configured";
+
+export interface ConnectionPart {
+  status: PartStatus;
+  platform: string;
+  platformLabel: string;
+  workspace: string;
+  /** The connected warehouse or model; null before it connects. */
+  resource: Connection | null;
+  /** Its latest setup pick (to show why it failed, or that it is connecting). */
+  item: Item | null;
+  /** The app's address of this part's setup: /connection/<id>/<warehouse|semantic-model>. */
+  path: string;
+}
+
+/** What "Add a new connection" creates: one warehouse, an optional model, instructions, its own MCP URL. */
+export interface IqConnection {
+  id: string;
+  name: string;
+  warehousePlatform: string;
+  complete: boolean;
+  completedAt: string | null;
+  createdAt: string | null;
+  /** Its own MCP URL for Claude; "" until the setup is finished. */
+  mcpUrl: string;
+  parts: Record<PartKind, ConnectionPart>;
+  /** "" when it can be finished, else why not. */
+  notReady: string;
+  instructions: { useDefaults: boolean };
+}
+
+export interface Instructions {
+  useDefaults: boolean;
+  systemPrompt: string;
+  toolInstructions: string;
+  guardrails: string;
+  defaults: { systemPrompt: string; toolInstructions: string; guardrails: string; mandatory: string };
+  max: number;
+}
+
+export interface IqConnectionDetail extends Omit<IqConnection, "instructions"> {
+  instructions: Instructions;
+  connectorsUrl: string;
+  chatUrl: string;
 }
 
 export interface Connection {
@@ -215,7 +252,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 function leaveFor(error: ApiError) {
   const here = window.location.pathname + window.location.search;
   if (error.status === 401) {
-    const platform = window.location.pathname.match(/^\/app\/setup\/(fabric|databricks|snowflake)\b/)?.[1];
+    const platform = window.location.pathname.match(/^\/connection\/[^/]+\/(?:warehouse|semantic-model)\/(fabric|databricks|snowflake)\b/)?.[1];
     const query = new URLSearchParams({ next: here, ...(platform ? { platform } : {}) });
     window.location.assign(`/auth/login?${query}`);
   } else if (error.code === "needs_setup" && typeof error.data.setupUrl === "string") {

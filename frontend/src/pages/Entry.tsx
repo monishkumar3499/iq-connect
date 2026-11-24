@@ -1,14 +1,12 @@
 /**
- * The ways in: /setup (and /app/setup/welcome), Claude's Connect page (/connect),
+ * The ways in: /setup (the sign-in page), Claude's Connect page (/connect),
  * the error page the sign-in redirects use, and the development sign-in form.
  */
-import { ArrowRight, CirclePlus, LogOut, ShieldCheck } from "lucide-react";
+import { CirclePlus, ShieldCheck } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, Navigate } from "react-router-dom";
 
 import {
-  ConnectorAddress,
-  Initials,
   Loading,
   MicrosoftLogo,
   Notice,
@@ -17,7 +15,6 @@ import {
   PlatformMark,
   SignedInAs,
   signInUrl,
-  signOut,
   SplitPage,
   useSession,
 } from "@/components/layout";
@@ -39,13 +36,12 @@ const PLATFORM_CHIPS = [
 
 /** Signed out: sign in with Microsoft, then the app (or Claude's request) continues. */
 function Welcome() {
-  const session = useSession();
   const flow = useFlow();
-  const next = flow ? withFlow("/connect", flow) : "/app?welcome=1";
+  const next = flow ? withFlow("/connect", flow) : "/app";
   return (
     <div className="flex flex-col gap-8 text-center">
       <div>
-        <p className="text-base text-muted-foreground">{session.signedIn ? `Welcome back${session.name ? `, ${session.name.split(" ")[0]}` : ""}` : greeting()}</p>
+        <p className="text-base text-muted-foreground">{greeting()}</p>
         <h1 className="mt-2 text-[1.85rem] font-extrabold tracking-tight text-ink sm:text-[2.25rem]">
           Welcome to IQ Connect
         </h1>
@@ -53,42 +49,31 @@ function Welcome() {
       </div>
       <div className="flex flex-wrap justify-center gap-2.5">
         {PLATFORM_CHIPS.map((chip) => (
-          <span key={chip.key} className={`flex items-center gap-2 rounded-2xl px-3 py-1.5 text-[13px] font-semibold ring-1 ${chip.tone}`}>
+          <span key={chip.key} className={`flex items-center gap-2 rounded-2xl px-3 py-1.5 text-[0.8125rem] font-semibold ring-1 ${chip.tone}`}>
             <PlatformMark platform={chip.key} className="size-5 bg-transparent p-0.5" />
             {chip.label}
           </span>
         ))}
       </div>
-      {session.signedIn ? (
-        <div className="flex flex-col gap-3">
-          <Button asChild size="lg">
-            <Link to={next}>
-              <Initials name={session.name} email={session.email} className="size-7 bg-primary-foreground text-primary" />
-              Continue as {session.email} <ArrowRight />
-            </Link>
-          </Button>
-          <Button variant="ghost" onClick={signOut}>
-            <LogOut /> Use a different account
-          </Button>
-        </div>
-      ) : (
-        <div className="flex flex-col gap-3">
-          <Button asChild size="lg" variant="outline" className="border-ink/15 bg-card text-ink shadow-button hover:bg-card hover:shadow-lift">
-            <a href={signInUrl(next)}>
-              <MicrosoftLogo /> Sign in with Microsoft
-            </a>
-          </Button>
-          <p className="text-[13px] text-muted-foreground">
-            Use your company account. Your IQ Connect profile is created the first time and remembered after that.
-          </p>
-        </div>
-      )}
-      <ConnectorAddress />
+      <div className="flex flex-col gap-3">
+        <Button asChild size="lg" variant="outline" className="border-ink/15 bg-card text-ink shadow-button hover:bg-card hover:shadow-lift">
+          <a href={signInUrl(next)}>
+            <MicrosoftLogo /> Sign in with Microsoft
+          </a>
+        </Button>
+        <p className="text-[0.8125rem] text-muted-foreground">
+          Use your company account. Your IQ Connect profile is created the first time and remembered after that.
+        </p>
+      </div>
     </div>
   );
 }
 
 export function Landing() {
+  const session = useSession();
+  const flow = useFlow();
+  // Signed in already: straight to My connections (or Claude's request), no extra click.
+  if (session.signedIn) return <Navigate replace to={flow ? withFlow("/connect", flow) : "/app"} />;
   return (
     <SplitPage>
       <Welcome />
@@ -102,6 +87,8 @@ interface ConnectInfo {
   app: string;
   email: string;
   connections: { name: string; platform: string }[];
+  /** Set when Claude asked for one connection's own MCP URL. */
+  connection: { id: string; name: string; complete: boolean } | null;
 }
 
 export function Connect() {
@@ -130,12 +117,21 @@ export function Connect() {
     <Page
       icon={<ShieldCheck />}
       eyebrow="Connect to Claude"
-      title={found ? `Allow ${found.app} to read your data?` : "Connect to Claude"}
+      title={found ? (found.connection ? `Allow ${found.app} to use “${found.connection.name}”?` : `Allow ${found.app} to read your data?`) : "Connect to Claude"}
       hook="Read-only. Claude runs every query as you, inside the connections listed here."
     >
       {info.error && <Notice error={info.error} />}
       {info.loading && !info.error && <Loading />}
       <Notice error={action.error} />
+      {found?.connection && !found.connection.complete && (
+        <Notice>
+          “{found.connection.name}” isn't finished yet.{" "}
+          <Link to={`/connection/${found.connection.id}/setup`} className="font-semibold underline">
+            Finish its setup
+          </Link>
+          , then press Connect in {found.app} again.
+        </Notice>
+      )}
       {found && (
         <div className="grid items-start gap-6 @4xl:grid-cols-[minmax(0,1fr)_22rem]">
           <Panel title={found.connections.length ? `${found.connections.length} connection${found.connections.length === 1 ? "" : "s"} Claude can use` : "Nothing connected yet"}>
@@ -145,7 +141,7 @@ export function Connect() {
                   Add a data warehouse (and, if you like, a semantic model) so {found.app} has something to query.
                 </p>
                 <Button asChild size="lg">
-                  <Link to={withFlow("/app/setup", flow)}>
+                  <Link to="/connection/new">
                     <CirclePlus /> Add a new connection
                   </Link>
                 </Button>
@@ -174,16 +170,16 @@ export function Connect() {
                 </p>
               </div>
               <div className="flex flex-col gap-2">
-                <Button size="lg" disabled={action.busy} onClick={() => decide("approve")}>
+                <Button size="lg" disabled={action.busy || (!!found.connection && !found.connection.complete)} onClick={() => decide("approve")}>
                   {found.connections.length ? `Allow and return to ${found.app}` : "Allow without data for now"}
                 </Button>
                 <Button variant="ghost" disabled={action.busy} onClick={() => decide("deny")}>
                   Cancel
                 </Button>
               </div>
-              {found.connections.length > 0 && (
-                <Link to={withFlow("/app/setup", flow)} className="text-sm font-semibold text-ink hover:underline">
-                  + Add more data first
+              {found.connections.length > 0 && !found.connection && (
+                <Link to="/connection/new" className="text-sm font-semibold text-ink hover:underline">
+                  + Add a new connection first
                 </Link>
               )}
             </div>

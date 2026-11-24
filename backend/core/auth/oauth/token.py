@@ -116,7 +116,7 @@ def _exchange_code(state: Any, fields: dict[str, str]) -> dict[str, Any] | OAuth
             return OAuthError("invalid_target", "resource does not match the sign-in")
 
         return _issue(state, session, user_id=code.user_id, client_id=client_id,
-                      scope=code.scope, resource=code.resource or state.settings.mcp_url)
+                      scope=code.scope, resource=code.resource or "")
 
 
 class _Abandon(Exception):
@@ -162,7 +162,7 @@ def _rotate(state: Any, fields: dict[str, str]) -> dict[str, Any] | OAuthError:
             return OAuthError("invalid_target", "resource does not match the sign-in")
 
         body = _issue(state, session, user_id=row.user_id, client_id=client_id,
-                      scope=row.scope, resource=row.resource or state.settings.mcp_url)
+                      scope=row.scope, resource=row.resource or "")
         rotated = session.execute(
             update(OAuthRefreshToken)
             .where(

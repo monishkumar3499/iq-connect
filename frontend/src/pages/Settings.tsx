@@ -27,7 +27,6 @@ import { useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
 import {
-  ConnectorAddress,
   EmptyState,
   formatDate,
   Initials,
@@ -37,7 +36,7 @@ import {
   Page,
   Panel,
   PlatformMark,
-  signOut,
+  SignOut,
   StatTile,
   timeAgo,
   useToast,
@@ -51,7 +50,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { api, go, useAction, useApi, type Account, type Dashboard } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
-const PROVIDER_MARKS: Record<string, string> = { entra: "fabric", databricks: "databricks", snowflake: "snowflake" };
+const PROVIDER_MARKS: Record<string, string> = {
+  entra: "fabric",
+  fabric_sp: "fabric",
+  databricks: "databricks",
+  databricks_pat: "databricks",
+  snowflake: "snowflake",
+};
 
 const TABS = [
   { key: "profile", label: "Profile", icon: UserRound },
@@ -79,7 +84,7 @@ export function SettingsPage() {
 
   return (
     <Page icon={<SettingsIcon />} title="Settings" hook="Your IQ Connect account, the sign-ins your connections use, and what Claude has been doing.">
-      <div role="tablist" aria-label="Settings" className="mb-6 flex max-w-full gap-1 overflow-x-auto rounded-2xl border bg-card p-1 shadow-soft sm:inline-flex">
+      <div role="tablist" aria-label="Settings" className="mb-6 flex w-full gap-1 overflow-x-auto rounded-2xl border bg-card p-1 shadow-soft">
         {TABS.map(({ key, label, icon: Icon }) => (
           <button
             key={key}
@@ -92,7 +97,7 @@ export function SettingsPage() {
               setSearch(next, { replace: true });
             }}
             className={cn(
-              "flex shrink-0 cursor-pointer items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition",
+              "flex flex-1 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition",
               tab === key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-ink",
             )}
           >
@@ -137,7 +142,7 @@ function CopyId({ value }: { value: string }) {
   };
   return (
     <span className="flex min-w-0 items-center gap-1.5">
-      <code className="min-w-0 truncate font-mono text-[13px]">{value}</code>
+      <code className="min-w-0 truncate font-mono text-[0.8125rem]">{value}</code>
       <button type="button" onClick={copy} aria-label="Copy user ID" className="shrink-0 cursor-pointer rounded-md p-1 text-muted-foreground hover:bg-card hover:text-ink">
         {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
       </button>
@@ -149,15 +154,15 @@ function ProfileTab({ me, data }: { me: Account; data: Dashboard }) {
   return (
     <div className="flex flex-col gap-6">
       <section className="overflow-hidden rounded-2xl border bg-card shadow-soft">
-        <div className="h-20 bg-linear-to-r from-lavender via-mint to-blush" />
-        <div className="-mt-10 flex flex-wrap items-end gap-5 px-6">
-          <Initials name={me.name} email={me.email} className="size-20 border-4 border-card text-2xl" />
-          <div className="mr-auto min-w-0 pb-1">
-            <h2 className="truncate text-2xl font-extrabold tracking-tight">{me.name || me.email}</h2>
-            <p className="truncate text-muted-foreground">{me.email}</p>
+        {/* The colour band sits behind the whole identity: picture, name and email. */}
+        <div className="flex flex-wrap items-center gap-5 bg-linear-to-r from-lavender via-mint to-blush px-6 py-6">
+          <Initials name={me.name} email={me.email} className="size-20 shrink-0 border-4 border-card text-2xl" />
+          <div className="mr-auto min-w-0">
+            <h2 className="truncate text-2xl font-extrabold tracking-tight text-ink">{me.name || me.email}</h2>
+            <p className="truncate text-ink/70">{me.email}</p>
           </div>
           {me.isAdmin && (
-            <Badge variant="success" className="mb-2">
+            <Badge variant="success">
               <ShieldCheck /> IQ admin
             </Badge>
           )}
@@ -207,9 +212,13 @@ function DangerZone({ email }: { email: string }) {
           </div>
           <p className="mt-1 text-sm text-muted-foreground">Your connections stay as they are.</p>
         </div>
-        <Button variant="outline" onClick={signOut}>
-          <LogOut /> Sign out
-        </Button>
+        <SignOut>
+          {(ask) => (
+            <Button variant="outline" onClick={ask}>
+              <LogOut /> Sign out
+            </Button>
+          )}
+        </SignOut>
       </div>
       <div className="flex h-full items-center justify-between gap-4 rounded-2xl border border-destructive/30 bg-card p-5 shadow-soft">
         <div>
@@ -307,7 +316,7 @@ function AccessTab({ me, data, onChanged }: { me: Account; data: Dashboard; onCh
       <div className={cn("grid items-start gap-6", me.isAdmin && "@3xl:grid-cols-2")}>
         <Panel title="Claude's access" icon={<Plug />}>
           <div className="flex flex-col gap-3">
-            {data.apps.length === 0 && <p className="text-sm text-muted-foreground">No app is connected yet. Add the connector below in Claude.</p>}
+            {data.apps.length === 0 && <p className="text-sm text-muted-foreground">No app is connected yet.</p>}
             {data.apps.map((app) => (
               <div key={app.clientId} className="flex items-center justify-between gap-3 rounded-xl border px-4 py-3">
                 <div>
@@ -319,7 +328,13 @@ function AccessTab({ me, data, onChanged }: { me: Account; data: Dashboard; onCh
                 </Button>
               </div>
             ))}
-            <ConnectorAddress />
+            <p className="text-sm text-muted-foreground">
+              Each connection has its own MCP URL for Claude: copy it from{" "}
+              <Link to="/app" className="font-semibold text-ink hover:underline">
+                My connections
+              </Link>
+              .
+            </p>
           </div>
         </Panel>
         {me.isAdmin && (

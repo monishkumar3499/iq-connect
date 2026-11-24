@@ -13,25 +13,46 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from backend.core.auth.oauth.common import SCOPE
+from backend.core.connection_manager import iq_connections
 
 router = APIRouter(tags=["oauth"])
 
 
-def protected_resource(request: Request) -> JSONResponse:
-    settings = request.app.state.settings
+WELL_KNOWN_RESOURCE = "/.well-known/oauth-protected-resource"
+
+
+def resource_metadata_url(settings) -> str:
+    """Where this service's /mcp tells Claude to read its protected-resource document."""
+    return f"{settings.public_base_url}{WELL_KNOWN_RESOURCE}{settings.mcp_path}"
+
+
+def _document(settings, resource: str) -> JSONResponse:
     return JSONResponse({
         # Must equal the connector URL exactly.
-        "resource": settings.mcp_url,
+        "resource": resource,
         "authorization_servers": [settings.issuer],
         "scopes_supported": [SCOPE],
         "bearer_methods_supported": ["header"],
     })
 
 
-# RFC 9728 places the document at the well-known path *plus* the resource's
-# path (/mcp); some clients ask for the bare path. Serve both.
-router.add_api_route("/.well-known/oauth-protected-resource", protected_resource)
-router.add_api_route("/.well-known/oauth-protected-resource/mcp", protected_resource)
+# RFC 9728 places the document at the well-known path *plus* the resource's path
+# (/databricks/mcp/<connection id>). Any copy answers for any connection URL of the
+# deployment, so the gateway may send these to whichever service is up.
+@router.get(WELL_KNOWN_RESOURCE + "/{resource_path:path}")
+def protected_resource_for(request: Request, resource_path: str) -> JSONResponse:
+    state = request.app.state
+    settings = state.settings
+    resource = f"{settings.public_base_url}/{resource_path}"
+    if not is_our_resource(state, resource):
+        return JSONResponse({"error": "not_found"}, status_code=404)
+    return _document(settings, resource)
+
+
+def is_our_resource(state, resource: str) -> bool:
+    """A connection's own MCP URL on this deployment (the only resources we issue tokens for)."""
+    keys = [p.key for p in state.platforms.plugins()]
+    return iq_connections.parse_resource(state.settings, keys, resource) is not None
 
 
 @router.get("/.well-known/oauth-authorization-server")

@@ -1,26 +1,26 @@
 """
-The guided setup's JSON API, behind the React wizard (frontend/src/pages/Setup.tsx).
+The guided setup's JSON API, for one part of one connection (frontend/src/pages/Setup.tsx).
 
-  GET  /api/session                         who is signed in, the CSRF token, Claude's request
-  GET  /api/setup/platforms                 step 1: what this server can set up
-  GET  /api/setup/{p}/sign-in               step 2: how to sign in (POST: the person's choice)
-  GET  /api/setup/{p}/workspaces            step 3: workspaces (sign in first, if needed)
-  GET  /api/setup/{p}/ws/{w}/warehouses     step 4 (POST: connect the ticked ones)
-  GET  /api/setup/{p}/ws/{w}/warehouses/{h}/schemas   narrow a warehouse (POST: save)
-  GET  /api/connections/{id}/schemas        a saved warehouse's schemas, any platform (PUT: save)
-  GET  /api/setup/question                  step 5a: "also connect a semantic model?"
-  GET  /api/setup/{p}/ws/{w}/models         step 5b (POST: connect the ticked ones)
-  GET  /api/setup/status                    step 6: one status per resource
-  POST /api/setup/items/{id}/retry|remove   per-resource actions
-  GET  /api/setup/instructions              step 7 (POST /api/setup/finish: save, finish)
-  GET  /api/connect                         Claude's Connect page (POST approve / deny)
+Every setup call names the connection part it works for: `?conn=<connection id>&part=
+warehouse|model`. The connection must be the signed-in person's own; a model part is always
+Fabric. Each part has its own sign-in, platform account and pick (its slot), so nothing done
+here touches another part or another connection.
 
-Inside Claude's sign-in the OAuth request lives in its OAuthFlow row; only its id
-(`flow`) travels, regex-checked. The authorization code is issued only by Finish
-or Allow -- explicit, CSRF-protected posts -- through `complete_flow`, so the
-redirect address and `state` are the ones Claude sent and were validated at
-/oauth/authorize. Nothing here builds a Claude URL; the app just goes where
-`redirect` says.
+  GET  /api/session                          who is signed in, the CSRF token, Claude's request
+  GET  /api/setup/platforms                  what this server can set up
+  GET  /api/setup/{p}/sign-in                how to sign in (POST: the person's choice)
+  GET  /api/setup/{p}/workspaces             workspaces (sign in first, if needed)
+  GET  /api/setup/{p}/ws/{w}/warehouses      the warehouses (POST {id, catalog}: connect one)
+  GET  /api/setup/{p}/ws/{w}/warehouses/{h}/schemas   narrow it (POST: save)
+  GET  /api/setup/fabric/ws/{w}/models       the semantic models (POST {id}: connect one)
+  POST /api/setup/items/{id}/retry|remove    retry or forget a pick that failed
+  GET  /api/connections/{id}/schemas         a saved warehouse's schemas (PUT: save)
+  GET  /api/connect                          Claude's Connect page (POST approve / deny)
+
+Connections themselves (create, status, instructions, complete, delete) are in
+iq_connections.py. The authorization code for Claude is issued only by Allow on the Connect
+page -- an explicit, CSRF-protected post -- through `complete_flow`, so the redirect address
+and `state` are the ones Claude sent and were validated at /oauth/authorize.
 """
 
 from __future__ import annotations
@@ -34,8 +34,7 @@ from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
 from backend.core.auth.oauth.authorize import FlowNotFound, complete_flow, deny_flow
-from backend.core.auth.users import MAX_INSTRUCTIONS, set_instructions
-from backend.core.connection_manager import connections, resources
+from backend.core.connection_manager import connections, iq_connections, resources
 from backend.core.connection_manager.credentials import NotLinked, linked_usernames
 from backend.core.connection_manager.drivers import (
     MODEL,
@@ -47,6 +46,7 @@ from backend.core.connection_manager.drivers import (
     platform_for,
     platform_statuses,
 )
+from backend.core.connection_manager.iq_connections import MODEL_PLATFORM, Part
 from backend.core.connection_manager.resources import Choice
 from backend.core.dynamic_registry.base import AdapterError, CredentialRejected
 from backend.core.security.audit import record
@@ -60,16 +60,14 @@ from backend.core.web.common import (
     person,
     text,
     texts,
-    with_query,
 )
-from backend.shared.models import DataConnection, OAuthFlow, SetupItem, User
+from backend.shared.models import DataConnection, IqConnection, OAuthFlow, SetupItem, User
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["setup"])
 
 MAX_SCHEMAS = 200
-EXPIRED = ("This sign-in from Claude has expired. Go back to Claude and press Connect again "
-           "-- the resources you connected are kept.")
+EXPIRED = "This sign-in from Claude has expired. Go back to Claude and press Connect again."
 
 
 # --- who is asking ------------------------------------------------------------------------------
@@ -82,7 +80,6 @@ def session_info(request: Request, flow: str = "") -> dict[str, Any]:
     browser = state.sessions.read(request)
     info = flow_info(request, flow)
     public = {"signedIn": False, "claude": {"app": info["app"]} if info else None,
-              "mcpUrl": state.settings.mcp_url,
               "connectorsUrl": state.settings.claude_connectors_url}
     if browser is None:
         return public
@@ -95,11 +92,29 @@ def session_info(request: Request, flow: str = "") -> dict[str, Any]:
                 "csrf": browser.csrf, "isAdmin": user.is_admin}
 
 
-# --- shared pieces ------------------------------------------------------------------------------
+# --- which connection part, which platform ------------------------------------------------------
 
 
-def _driver(request: Request, key: str, user_id) -> PlatformSetup:
-    driver = platform_for(request.app.state, key, user_id)
+def _part(request: Request, key: str, user_id: uuid.UUID) -> Part:
+    """The connection part this call works for: the person's own connection, else 404."""
+    params = request.query_params
+    kind = params.get("part", "")
+    if kind not in iq_connections.PART_PATHS:
+        raise ApiError(400, "no_part", "Open this step from one of your connections.")
+    with request.app.state.db.session() as session:
+        try:
+            row = iq_connections.owned(session, user_id, params.get("conn", ""))
+        except iq_connections.ConnectionNotFound:
+            raise ApiError(404, "not_found", "That connection no longer exists.") from None
+        part = Part(row.id, kind)
+    if part.is_model and key != MODEL_PLATFORM:
+        raise ApiError(404, "no_models", "Semantic models come from Microsoft Fabric only.")
+    return part
+
+
+def _driver(request: Request, key: str, user_id, part: Part | None = None) -> PlatformSetup:
+    part = part or _part(request, key, user_id)
+    driver = platform_for(request.app.state, key, user_id, part)
     if driver is not None:
         return driver
     status = next((s for s in platform_statuses(request.app.state) if s.key == key), None)
@@ -128,8 +143,8 @@ def _platform_error(driver: PlatformSetup, error: Exception, back_to: str) -> Ap
         # Also what a Microsoft sign-in made for another platform gets when it hasn't
         # been granted this one yet: signing in again asks for exactly that.
         return _sign_in(driver, back_to,
-                        f"{driver.label} didn't accept your current sign-in: it has expired, "
-                        f"or {driver.label} still needs your permission. Sign in again.")
+                        f"{driver.label} didn't accept this connection's sign-in: it has "
+                        f"expired, or {driver.label} still needs your permission. Sign in again.")
     if isinstance(error, SetupProblem):
         return ApiError(404, "not_found", str(error))
     return ApiError(502, "platform", f"{driver.label} couldn't be reached: {error}")
@@ -145,7 +160,7 @@ def _guard(driver: PlatformSetup, back_to: str, work):
         raise _platform_error(driver, error, back_to) from error
 
 
-def _connections(request: Request, user_id) -> dict:
+def _made(request: Request, user_id) -> dict:
     """connection id -> its name and the account it signs in as."""
     state = request.app.state
     with state.db.session() as session:
@@ -154,14 +169,12 @@ def _connections(request: Request, user_id) -> dict:
                 for c in connections.list_for_user(session, user_id)}
 
 
-def _item(item: SetupItem | None, made: dict | None = None,
-          labels: dict[str, str] | None = None) -> dict[str, Any] | None:
+def item_json(item: SetupItem | None, made: dict | None = None) -> dict[str, Any] | None:
     if item is None:
         return None
     connection = (made or {}).get(item.connection_id) if item.connection_id else None
     return {"id": str(item.id), "kind": "model" if item.kind == MODEL else "warehouse",
             "platform": item.platform,
-            "platformLabel": (labels or {}).get(item.platform, item.platform),
             "workspaceId": item.workspace_id, "workspaceName": item.workspace_name,
             "resourceId": item.resource_id, "name": item.resource_name or item.resource_id,
             "catalog": item.catalog, "schemas": list(item.schemas or []),
@@ -170,56 +183,48 @@ def _item(item: SetupItem | None, made: dict | None = None,
             "account": connection["account"] if connection else ""}
 
 
-def _earlier(request: Request, user_id, key: str, workspace_id: str) -> dict[str, SetupItem]:
-    return {i.resource_key: i for i in resources.items_for(request.app.state.db, user_id)
-            if i.platform == key and i.workspace_id == workspace_id}
+def _earlier(request: Request, user_id, driver: PlatformSetup,
+             workspace_id: str) -> dict[str, SetupItem]:
+    return {i.resource_key: i for i in resources.items_for(request.app.state.db, user_id,
+                                                           driver.slot)
+            if i.platform == driver.key and i.workspace_id == workspace_id}
 
 
 def _connect(request: Request, user_id, driver: PlatformSetup, workspace: Resource,
-             choices: list[Choice], failures: dict[str, str]) -> None:
-    """Save each pick and connect it; picks that already failed to list get that reason."""
+             choice: Choice, failure: str = "") -> None:
+    """Save the pick and connect it (or record why it couldn't even be tried)."""
     state = request.app.state
-    ids = resources.record_choices(state.db, user_id, driver.key, workspace, choices)
-    for choice, item_id in zip(choices, ids, strict=True):
-        if choice.key in failures:
-            resources.mark_failed(state.db, user_id, item_id, failures[choice.key])
-        else:
-            resources.connect_item(state, user_id, item_id)
+    item_id = resources.record_choices(state.db, user_id, driver.key, workspace, [choice],
+                                       driver.slot)[0]
+    if failure:
+        resources.mark_failed(state.db, user_id, item_id, failure)
+    else:
+        resources.connect_item(state, user_id, item_id)
 
 
-def _back(key: str, flow: str, then: str = "") -> str:
-    """Where a platform sign-in returns to: this platform's step in the wizard."""
-    return with_query(f"/app/setup/{key}", then=then, flow=flow)
-
-
-# --- 1-3: platforms, sign in, workspaces ---------------------------------------------------------
-
-
-def _warehouse_platform(request: Request, user_id) -> str | None:
+def _org(request: Request, user_id) -> uuid.UUID:
     with request.app.state.db.session() as session:
-        return connections.warehouse_platform(session, user_id)
+        user = session.get(User, user_id)
+        return user.org_id if user else uuid.UUID(int=0)
+
+
+# --- platforms, sign in, workspaces --------------------------------------------------------------
 
 
 @router.get("/setup/platforms")
 def platforms(request: Request) -> dict[str, Any]:
-    browser = request.app.state.sessions.read(request)
+    person(request)
     return {"platforms": [
         {"key": s.key, "label": s.label, "available": s.available, "how": s.how,
          "whyNot": s.why_not, "setupUrl": s.setup_url}
-        for s in platform_statuses(request.app.state)],
-        # Set once the person has a warehouse: more are added on that same platform.
-        "warehousePlatform": _warehouse_platform(request, browser.user_id) if browser else None}
+        for s in platform_statuses(request.app.state)]}
 
 
 @router.get("/setup/{key}/workspaces")
-async def workspaces(request: Request, key: str, flow: str = "",
-                     then: str = "") -> dict[str, Any]:
+async def workspaces(request: Request, key: str) -> dict[str, Any]:
     browser = person(request)
-    flow, then = flow_id(flow), ("models" if then == "models" else "")
     driver = _driver(request, key, browser.user_id)
-    bind_flow(request, flow, browser.user_id)
-    found = await run_in_threadpool(_guard, driver, _back(key, flow, then), driver.workspaces)
-    driver.flow = flow
+    found = await run_in_threadpool(_guard, driver, driver.workspaces_page(), driver.workspaces)
     # Databricks workspaces and Snowflake accounts are the person's own: they can add more.
     adds = isinstance(driver, AccountPlatformSetup)
     return {"platform": _platform(driver),
@@ -228,11 +233,9 @@ async def workspaces(request: Request, key: str, flow: str = "",
 
 
 @router.get("/setup/{key}/sign-in")
-def sign_in_options(request: Request, key: str, flow: str = "") -> dict[str, Any]:
+def sign_in_options(request: Request, key: str) -> dict[str, Any]:
     browser = person(request)
     driver = _driver(request, key, browser.user_id)
-    driver.flow = flow_id(flow)
-    bind_flow(request, driver.flow, browser.user_id)
     return {
         "platform": {"key": driver.key, "label": driver.label},
         "methods": [{"key": m.key, "label": m.label, "description": m.description,
@@ -248,21 +251,17 @@ def sign_in_options(request: Request, key: str, flow: str = "") -> dict[str, Any
 
 @router.post("/setup/{key}/sign-in")
 async def save_sign_in(request: Request, key: str) -> dict[str, Any]:
-    """The person's sign-in choice: checked (with the platform when it can be), kept."""
+    """The person's sign-in choice for this part: checked (with the platform when it can be)."""
     browser, data = await change(request)
     driver = _driver(request, key, browser.user_id)
-    flow = flow_id(text(data, "flow"))
     values = data.get("values") if isinstance(data.get("values"), dict) else {}
 
     def save() -> str:
-        # Pages the driver sends the person to keep Claude's sign-in id.
-        driver.flow = flow
         try:
-            # Back to the step that asked for the sign-in -- only ever one of this
-            # platform's own setup pages.
+            # Back to the step that asked for the sign-in -- only ever one of this part's
+            # own setup pages.
             wanted = text(data, "next", limit=500)
-            safe = wanted.startswith(f"/app/setup/{key}") and "//" not in wanted
-            next_page = wanted if safe else _back(key, flow)
+            next_page = wanted if driver.owns_page(wanted) else driver.workspaces_page()
             return driver.save_sign_in(text(data, "method"), values, next_page)
         except SetupProblem as error:
             raise ApiError(400, "sign_in_refused", str(error)) from error
@@ -270,29 +269,23 @@ async def save_sign_in(request: Request, key: str) -> dict[str, Any]:
     redirect = await run_in_threadpool(save)
     record(request.app.state.db, org_id=_org(request, browser.user_id),
            user_id=browser.user_id, tool="platform_sign_in", outcome="ok", duration_ms=0,
-           platform=key, statement=text(data, "method"))
+           platform=key, statement=f"{text(data, 'method')} ({driver.part.kind})")
     return {"redirect": redirect}
 
 
-def _org(request: Request, user_id) -> uuid.UUID:
-    with request.app.state.db.session() as session:
-        user = session.get(User, user_id)
-        return user.org_id if user else uuid.UUID(int=0)
+# --- the warehouse -------------------------------------------------------------------------------
 
 
-# --- 4: warehouses -------------------------------------------------------------------------------
-
-
-def _warehouses(request: Request, user_id, driver: PlatformSetup, workspace_id: str, flow: str,
+def _warehouses(request: Request, user_id, driver: PlatformSetup, workspace_id: str,
                 catalog: str) -> dict[str, Any]:
     def work():
         workspace, seen = driver.locate(workspace_id)
         return (workspace, seen, driver.warehouses(workspace.id),
                 driver.catalogs(workspace.id) if driver.has_catalogs else [])
 
-    workspace, seen, warehouses, catalogs = _guard(driver, _back(driver.key, flow), work)
-    earlier = _earlier(request, user_id, driver.key, workspace.id)
-    made = _connections(request, user_id)
+    workspace, seen, warehouses, catalogs = _guard(driver, driver.workspaces_page(), work)
+    earlier = _earlier(request, user_id, driver, workspace.id)
+    made = _made(request, user_id)
     if driver.has_catalogs:
         catalog = catalog if catalog in catalogs else next(
             (i.catalog for i in earlier.values() if i.catalog in catalogs),
@@ -302,7 +295,8 @@ def _warehouses(request: Request, user_id, driver: PlatformSetup, workspace_id: 
     return {"platform": _platform(driver), "workspace": _workspace(workspace, seen, driver),
             "catalogs": catalogs, "catalog": catalog,
             "warehouses": [{"id": w.id, "name": w.name, "detail": w.detail,
-                            "item": _item(earlier.get(Choice(WAREHOUSE, w, catalog).key), made)}
+                            "item": item_json(earlier.get(Choice(WAREHOUSE, w, catalog).key),
+                                              made)}
                            for w in warehouses]}
 
 
@@ -313,60 +307,63 @@ def _workspace(workspace: Resource, seen: int, driver: PlatformSetup) -> dict[st
     return {"id": workspace.id, "name": workspace.name, "only": only}
 
 
+def _warehouse_driver(request: Request, key: str, user_id) -> PlatformSetup:
+    part = _part(request, key, user_id)
+    if part.is_model:
+        raise ApiError(400, "wrong_part", "Warehouses belong to the connection's warehouse part.")
+    return _driver(request, key, user_id, part)
+
+
 @router.get("/setup/{key}/ws/{workspace_id}/warehouses")
-async def list_warehouses(request: Request, key: str, workspace_id: str, flow: str = "",
+async def list_warehouses(request: Request, key: str, workspace_id: str,
                           catalog: str = "") -> dict[str, Any]:
     browser = person(request)
-    driver = _driver(request, key, browser.user_id)
+    driver = _warehouse_driver(request, key, browser.user_id)
     return await run_in_threadpool(_warehouses, request, browser.user_id, driver, workspace_id,
-                                   flow_id(flow), catalog[:200])
+                                   catalog[:200])
 
 
 @router.post("/setup/{key}/ws/{workspace_id}/warehouses")
-async def connect_warehouses(request: Request, key: str, workspace_id: str) -> dict[str, Any]:
+async def connect_warehouse(request: Request, key: str, workspace_id: str) -> dict[str, Any]:
     browser, data = await change(request)
-    driver = _driver(request, key, browser.user_id)
-    picked, catalog, flow = texts(data, "ids"), text(data, "catalog"), flow_id(text(data, "flow"))
+    driver = _warehouse_driver(request, key, browser.user_id)
+    picked, catalog = text(data, "id"), text(data, "catalog")
     if not picked:
-        raise ApiError(400, "nothing", "Tick at least one, then press Connect.")
-    return await run_in_threadpool(_connect_warehouses, request, browser.user_id, driver,
-                                   workspace_id, flow, picked, catalog)
+        raise ApiError(400, "nothing", "Choose a warehouse, then press Connect.")
+    return await run_in_threadpool(_connect_warehouse, request, browser.user_id, driver,
+                                   workspace_id, picked, catalog)
 
 
-def _connect_warehouses(request: Request, user_id, driver: PlatformSetup, workspace_id: str,
-                        flow: str, picked: list[str], catalog: str) -> dict[str, Any]:
+def _connect_warehouse(request: Request, user_id, driver: PlatformSetup, workspace_id: str,
+                       picked: str, catalog: str) -> dict[str, Any]:
     def work():
         # Only ids come from the browser: look everything up again as the person.
         workspace = driver.workspace(workspace_id)
         visible = {w.id: w for w in driver.warehouses(workspace.id)}
-        if any(i not in visible for i in picked):
-            raise SetupProblem("Pick warehouses from the list -- some are not visible to you.")
+        if picked not in visible:
+            raise SetupProblem("Pick a warehouse from the list -- that one isn't visible to you.")
         if driver.has_catalogs and catalog not in driver.catalogs(workspace.id):
             raise SetupProblem("Pick a catalog from the list.")
-        return workspace, visible
+        return workspace, visible[picked]
 
-    workspace, visible = _guard(driver, _back(driver.key, flow), work)
-    earlier = _earlier(request, user_id, driver.key, workspace.id)
+    workspace, warehouse = _guard(driver, driver.workspaces_page(), work)
     scope_catalog = catalog if driver.has_catalogs else ""
-    choices, failures = [], {}
-    for warehouse_id in picked:
-        warehouse = visible[warehouse_id]
-        key = Choice(WAREHOUSE, warehouse, scope_catalog).key
-        try:
-            real = driver.schemas(workspace.id, warehouse, catalog)
-        except CredentialRejected as error:
-            raise _platform_error(driver, error, _back(driver.key, flow)) from error
-        except (NotLinked, AdapterError) as error:
-            real, failures[key] = [], f"Couldn't list its schemas: {error}"
-        prior = earlier.get(key)
-        # Connecting again keeps a schema limit chosen before; otherwise every schema now.
-        kept = [s for s in (prior.schemas if prior else []) if s in real]
-        chosen = kept or real
-        if not chosen and key not in failures:
-            failures[key] = "There are no schemas you can read in this warehouse."
-        choices.append(Choice(WAREHOUSE, warehouse, scope_catalog, tuple(chosen)))
-    _connect(request, user_id, driver, workspace, choices, failures)
-    return _warehouses(request, user_id, driver, workspace.id, flow, catalog)
+    key = Choice(WAREHOUSE, warehouse, scope_catalog).key
+    failure = ""
+    try:
+        real = driver.schemas(workspace.id, warehouse, catalog)
+    except CredentialRejected as error:
+        raise _platform_error(driver, error, driver.workspaces_page()) from error
+    except (NotLinked, AdapterError) as error:
+        real, failure = [], f"Couldn't list its schemas: {error}"
+    prior = _earlier(request, user_id, driver, workspace.id).get(key)
+    # Connecting again keeps a schema limit chosen before; otherwise every schema now.
+    chosen = [s for s in (prior.schemas if prior else []) if s in real] or real
+    if not chosen and not failure:
+        failure = "There are no schemas you can read in this warehouse."
+    _connect(request, user_id, driver, workspace,
+             Choice(WAREHOUSE, warehouse, scope_catalog, tuple(chosen)), failure)
+    return _warehouses(request, user_id, driver, workspace.id, catalog)
 
 
 def _one_warehouse(driver: PlatformSetup, workspace_id: str, warehouse_id: str):
@@ -379,18 +376,18 @@ def _one_warehouse(driver: PlatformSetup, workspace_id: str, warehouse_id: str):
 
 @router.get("/setup/{key}/ws/{workspace_id}/warehouses/{warehouse_id}/schemas")
 async def list_schemas(request: Request, key: str, workspace_id: str, warehouse_id: str,
-                       flow: str = "", catalog: str = "") -> dict[str, Any]:
+                       catalog: str = "") -> dict[str, Any]:
     browser = person(request)
-    driver = _driver(request, key, browser.user_id)
-    flow, catalog = flow_id(flow), catalog[:200]
+    driver = _warehouse_driver(request, key, browser.user_id)
+    catalog = catalog[:200]
 
     def work():
         workspace, warehouse = _one_warehouse(driver, workspace_id, warehouse_id)
         return workspace, warehouse, driver.schemas(workspace.id, warehouse, catalog)
 
     workspace, warehouse, schemas = await run_in_threadpool(
-        _guard, driver, _back(key, flow), work)
-    prior = _earlier(request, browser.user_id, key, workspace.id).get(
+        _guard, driver, driver.workspaces_page(), work)
+    prior = _earlier(request, browser.user_id, driver, workspace.id).get(
         Choice(WAREHOUSE, warehouse, catalog if driver.has_catalogs else "").key)
     ticked = list(prior.schemas) if prior and prior.schemas else schemas
     return {"warehouse": {"id": warehouse.id, "name": warehouse.name},
@@ -401,29 +398,29 @@ async def list_schemas(request: Request, key: str, workspace_id: str, warehouse_
 async def save_schemas(request: Request, key: str, workspace_id: str,
                        warehouse_id: str) -> dict[str, Any]:
     browser, data = await change(request)
-    driver = _driver(request, key, browser.user_id)
+    driver = _warehouse_driver(request, key, browser.user_id)
     chosen = texts(data, "schemas", limit=MAX_SCHEMAS)
-    catalog, flow = text(data, "catalog"), flow_id(text(data, "flow"))
+    catalog = text(data, "catalog")
     if not chosen:
         raise ApiError(400, "schemas", "Pick at least one schema.")
 
     def save():
-        workspace, warehouse = _guard(driver, _back(key, flow),
+        workspace, warehouse = _guard(driver, driver.workspaces_page(),
                                       lambda: _one_warehouse(driver, workspace_id, warehouse_id))
         # The schemas are checked against the real ones when the item connects.
-        choice = Choice(WAREHOUSE, warehouse, catalog if driver.has_catalogs else "",
-                        tuple(chosen))
-        _connect(request, browser.user_id, driver, workspace, [choice], {})
-        return _warehouses(request, browser.user_id, driver, workspace.id, flow, catalog)
+        _connect(request, browser.user_id, driver, workspace,
+                 Choice(WAREHOUSE, warehouse, catalog if driver.has_catalogs else "",
+                        tuple(chosen)))
+        return _warehouses(request, browser.user_id, driver, workspace.id, catalog)
 
     return await run_in_threadpool(save)
 
 
-# --- a saved connection's schemas (My connections), on every platform ----------------------------
+# --- a saved warehouse's schemas (the connection's page), on every platform ----------------------
 
 
 def _schema_target(request: Request, user_id, connection_id: str):
-    """(id, platform, scope, settings) of the person's own warehouse connection, and its driver."""
+    """(id, platform, scope, settings) of the person's own warehouse resource, and its driver."""
     cid = parse_uuid(connection_id)
     with request.app.state.db.session() as session:
         row = session.get(DataConnection, cid) if cid else None
@@ -431,13 +428,17 @@ def _schema_target(request: Request, user_id, connection_id: str):
             raise ApiError(404, "not_found", "That connection no longer exists.")
         if connections.is_model(row):
             raise ApiError(400, "no_schemas", "A semantic model has no schemas to limit.")
+        part = iq_connections.part_of(row)
         found = row.id, row.platform, dict(row.scope or {}), dict(row.settings or {})
-    return found, _driver(request, found[1], user_id)
+    if part is None:
+        raise ApiError(409, "no_part", "Set this warehouse up again from Add a new connection.")
+    return found, _driver(request, found[1], user_id, part)
 
 
 def _readable(driver: PlatformSetup, scope: dict, settings: dict) -> list[str]:
-    # A platform sign-in asked for here comes back to My connections.
-    return _guard(driver, "/app", lambda: driver.connection_schemas(scope, settings))
+    # A platform sign-in asked for here comes back to the connection's page.
+    back = f"/connection/{driver.part.connection_id}/setup"
+    return _guard(driver, back, lambda: driver.connection_schemas(scope, settings))
 
 
 @router.get("/connections/{connection_id}/schemas")
@@ -480,7 +481,7 @@ def _save_connection_schemas(request: Request, user_id, connection_id: str,
         if updated.get("default_schema") not in chosen:
             updated.pop("default_schema", None)
         row.scope = updated
-        # The guided setup keeps the same limit, so connecting this warehouse again keeps it.
+        # The setup keeps the same limit, so connecting this warehouse again keeps it.
         for item in session.scalars(select(SetupItem).where(SetupItem.connection_id == cid)):
             item.schemas = list(chosen)
         org_id = row.org_id
@@ -489,114 +490,71 @@ def _save_connection_schemas(request: Request, user_id, connection_id: str,
     return {"ok": True, "schemas": chosen}
 
 
-# --- 5: the semantic-model question, and the models ----------------------------------------------
+# --- the semantic model (Fabric) -----------------------------------------------------------------
 
 
-@router.get("/setup/question")
-def models_question(request: Request, flow: str = "") -> dict[str, Any]:
-    """Optional: connect semantic models too? Only Fabric has them, whatever came before."""
-    browser = person(request)
-    state = request.app.state
-    bind_flow(request, flow_id(flow), browser.user_id)
-    fabric = next(s for s in platform_statuses(state) if s.key == "fabric")
-    account = ""
-    if not fabric.setup_url:
-        driver = platform_for(state, "fabric", browser.user_id)
-        account = driver.account() if driver is not None and driver.linked() else ""
-    connected = [i.resource_name or i.resource_id
-                 for i in resources.items_for(state.db, browser.user_id)
-                 if i.kind == MODEL and i.status == "connected"]
-    # The app goes to the Fabric workspaces with `then=models`: an existing Microsoft
-    # sign-in is reused there, a missing one is asked for there.
-    return {"setupUrl": fabric.setup_url, "account": account, "connected": connected,
-            "warehousePlatform": _warehouse_platform(request, browser.user_id)}
-
-
-def _models(request: Request, user_id, driver: PlatformSetup, workspace_id: str,
-            flow: str) -> dict[str, Any]:
+def _model_driver(request: Request, key: str, user_id) -> PlatformSetup:
+    part = _part(request, key, user_id)
+    if not part.is_model:
+        raise ApiError(400, "wrong_part", "Semantic models belong to the connection's "
+                                          "semantic-model part.")
+    driver = _driver(request, key, user_id, part)
     if not driver.has_models:
         raise ApiError(404, "no_models", f"{driver.label} has no semantic models.")
+    return driver
 
+
+def _models(request: Request, user_id, driver: PlatformSetup, workspace_id: str) -> dict[str, Any]:
     def work():
         workspace, seen = driver.locate(workspace_id)
         return workspace, seen, driver.models(workspace.id)
 
-    workspace, seen, models = _guard(driver, _back(driver.key, flow, "models"), work)
-    earlier = _earlier(request, user_id, driver.key, workspace.id)
-    made = _connections(request, user_id)
+    workspace, seen, models = _guard(driver, driver.workspaces_page(), work)
+    earlier = _earlier(request, user_id, driver, workspace.id)
+    made = _made(request, user_id)
     return {"platform": _platform(driver), "workspace": _workspace(workspace, seen, driver),
             "models": [{"id": m.id, "name": m.name, "detail": m.detail,
-                        "item": _item(earlier.get(Choice(MODEL, m).key), made)}
+                        "item": item_json(earlier.get(Choice(MODEL, m).key), made)}
                        for m in models]}
 
 
 @router.get("/setup/{key}/ws/{workspace_id}/models")
-async def list_models(request: Request, key: str, workspace_id: str,
-                      flow: str = "") -> dict[str, Any]:
+async def list_models(request: Request, key: str, workspace_id: str) -> dict[str, Any]:
     browser = person(request)
-    driver = _driver(request, key, browser.user_id)
-    return await run_in_threadpool(_models, request, browser.user_id, driver, workspace_id,
-                                   flow_id(flow))
+    driver = _model_driver(request, key, browser.user_id)
+    return await run_in_threadpool(_models, request, browser.user_id, driver, workspace_id)
 
 
 @router.post("/setup/{key}/ws/{workspace_id}/models")
-async def connect_models(request: Request, key: str, workspace_id: str) -> dict[str, Any]:
+async def connect_model(request: Request, key: str, workspace_id: str) -> dict[str, Any]:
     browser, data = await change(request)
-    driver = _driver(request, key, browser.user_id)
-    picked, flow = texts(data, "ids"), flow_id(text(data, "flow"))
+    driver = _model_driver(request, key, browser.user_id)
+    picked = text(data, "id")
     if not picked:
-        raise ApiError(400, "nothing", "Tick at least one, then press Connect.")
-    if not driver.has_models:
-        raise ApiError(404, "no_models", f"{driver.label} has no semantic models.")
+        raise ApiError(400, "nothing", "Choose a semantic model, then press Connect.")
 
     def save():
         def work():
             workspace = driver.workspace(workspace_id)
-            visible = {m.id: m for m in driver.models(workspace.id)}
-            if any(i not in visible for i in picked):
-                raise SetupProblem("Pick semantic models from the list -- some are not "
+            model = next((m for m in driver.models(workspace.id) if m.id == picked), None)
+            if model is None:
+                raise SetupProblem("Pick a semantic model from the list -- that one isn't "
                                    "visible to you.")
-            return workspace, visible
+            return workspace, model
 
-        workspace, visible = _guard(driver, _back(key, flow, "models"), work)
-        _connect(request, browser.user_id, driver, workspace,
-                 [Choice(MODEL, visible[i]) for i in picked], {})
-        return _models(request, browser.user_id, driver, workspace.id, flow)
+        workspace, model = _guard(driver, driver.workspaces_page(), work)
+        _connect(request, browser.user_id, driver, workspace, Choice(MODEL, model))
+        return _models(request, browser.user_id, driver, workspace.id)
 
     return await run_in_threadpool(save)
 
 
-# --- 6: connection status ------------------------------------------------------------------------
-
-
-def _status(request: Request, user_id, flow: str) -> dict[str, Any]:
-    state = request.app.state
-    items = resources.items_for(state.db, user_id)
-    made = _connections(request, user_id)
-    labels = {s.key: s.label for s in platform_statuses(state)}
-    with state.db.session() as session:
-        active = sum(1 for c in connections.list_for_user(session, user_id)
-                     if c.status == "active")
-    counts = {s: sum(1 for i in items if i.status == s)
-              for s in ("pending", "connecting", "connected", "failed")}
-    expired = bool(flow) and flow_info(request, flow) is None
-    ready = (active > 0 and not expired
-             and not (counts["pending"] or counts["connecting"] or counts["failed"]))
-    return {"items": [_item(i, made, labels) for i in items], "counts": counts,
-            "active": active, "expired": expired, "ready": ready}
-
-
-@router.get("/setup/status")
-def status(request: Request, flow: str = "") -> dict[str, Any]:
-    browser = person(request)
-    flow = flow_id(flow)
-    bind_flow(request, flow, browser.user_id)
-    return _status(request, browser.user_id, flow)
+# --- a pick that failed ---------------------------------------------------------------------
 
 
 @router.post("/setup/items/{item_id}/{action}")
 async def item_action(request: Request, item_id: str, action: str) -> dict[str, Any]:
-    browser, data = await change(request)
+    browser, _ = await change(request)
     if action not in ("retry", "remove"):
         raise ApiError(404, "not_found", "Unknown action.")
     state = request.app.state
@@ -607,75 +565,79 @@ async def item_action(request: Request, item_id: str, action: str) -> dict[str, 
     if action == "remove":
         if not resources.remove_item(state.db, browser.user_id, parsed):
             raise ApiError(409, "remove_connected",
-                           "A connected resource is managed on the dashboard.")
-    else:
-        await run_in_threadpool(resources.connect_item, state, browser.user_id, parsed)
-    return _status(request, browser.user_id, flow_id(text(data, "flow")))
+                           "A connected resource is managed on the connection's page.")
+        return {"status": "removed"}
+    return {"status": await run_in_threadpool(resources.connect_item, state, browser.user_id,
+                                              parsed)}
 
 
-# --- 7: instructions, and finishing ---------------------------------------------------------------
+# --- Claude's Connect page -----------------------------------------------------------------------
 
 
-def _active_names(request: Request, user_id) -> list[str]:
-    with request.app.state.db.session() as session:
-        return [c.name for c in connections.list_for_user(session, user_id)
-                if c.status == "active"]
+def _flow_connection(request: Request, user_id, flow: str) -> IqConnection | None:
+    """The connection Claude's sign-in is for, when it asked for a connection's MCP URL."""
+    state = request.app.state
+    with state.db.session() as session:
+        row = session.get(OAuthFlow, flow)
+        found = iq_connections.parse_resource(
+            state.settings, [p.key for p in state.platforms.plugins()],
+            row.resource if row else "")
+        if found is None:
+            return None
+        try:
+            connection = iq_connections.owned(session, user_id, found[1])
+        except iq_connections.ConnectionNotFound:
+            raise ApiError(404, "other_connection", "This connector URL belongs to a connection "
+                                                    "that isn't yours (or was deleted). Copy the "
+                                                    "URL from your own connection in IQ "
+                                                    "Connect.") from None
+        session.expunge(connection)
+        return connection
 
 
-@router.get("/setup/instructions")
-def instructions(request: Request, flow: str = "") -> dict[str, Any]:
+@router.get("/connect")
+def connect_info(request: Request, flow: str = "") -> dict[str, Any]:
     browser = person(request)
     flow = flow_id(flow)
-    bind_flow(request, flow, browser.user_id)
     info = flow_info(request, flow)
+    if info is None:
+        raise ApiError(410, "expired", "This connection request has expired. Go back to "
+                                       "Claude and press Connect again.")
+    bind_flow(request, flow, browser.user_id)
+    target = _flow_connection(request, browser.user_id, flow)
     with request.app.state.db.session() as session:
         user = session.get(User, browser.user_id)
-        saved, email = (user.instructions, user.email) if user else ("", "")
-    return {"text": saved, "max": MAX_INSTRUCTIONS,
-            "connections": _active_names(request, browser.user_id),
-            "claude": {"app": info["app"], "email": email} if info else None,
-            "expired": bool(flow) and info is None}
+        rows = connections.list_for_user(session, browser.user_id)
+        if target is not None:
+            rows = [r for r in rows if r.iq_connection_id == target.id]
+        found = {"app": info["app"], "email": user.email if user else "",
+                 "connections": [{"name": c.name, "platform": c.platform} for c in rows],
+                 "connection": None}
+    if target is not None:
+        found["connection"] = {"id": str(target.id), "name": target.name,
+                               "complete": target.completed_at is not None}
+    return found
 
 
-@router.post("/setup/finish")
-async def finish(request: Request) -> dict[str, Any]:
+@router.post("/connect/{decision}")
+async def connect_decide(request: Request, decision: str) -> dict[str, Any]:
     browser, data = await change(request)
-    return await run_in_threadpool(_finish, request, browser, data)
-
-
-def _finish(request: Request, browser, data: dict[str, Any]) -> dict[str, Any]:
-    state = request.app.state
+    if decision not in ("approve", "deny"):
+        raise ApiError(404, "not_found", "Unknown decision.")
     flow = flow_id(text(data, "flow"))
-    if isinstance(data.get("instructions"), str):
-        # Saved first, so the text is kept even if the sign-in turns out to have expired.
-        with state.db.session() as session:
-            if not set_instructions(session, browser.user_id, data["instructions"]):
-                raise ApiError(400, "too_long",
-                               f"That is too long: keep it to {MAX_INSTRUCTIONS:,} characters.")
-    items = resources.items_for(state.db, browser.user_id)
-    if any(i.status == "connecting" for i in items):
-        raise ApiError(409, "busy", "Some resources are still connecting. Wait a moment.")
-    if any(i.status == "pending" for i in items):
-        raise ApiError(409, "pending", "Some resources are not connected yet. Connect or "
-                                       "remove them first.")
-    if any(i.status == "failed" for i in items):
-        # Never "setup complete" over an unresolved resource: retry it or remove it.
-        raise ApiError(409, "failed", "Some resources failed to connect. Retry or remove "
-                                      "them first -- the ones that connected stay connected.")
-    with state.db.session() as session:
-        has_active = session.scalars(select(DataConnection.id).where(
-            DataConnection.user_id == browser.user_id,
-            DataConnection.status == "active")).first() is not None
-    if not has_active:
-        raise ApiError(409, "none", "Connect at least one resource first, so Claude has "
-                                    "something to query.")
     if not flow:
-        return {"redirect": "/app/setup/done"}
-    return {"redirect": _complete(request, browser, flow, allow=True)}
+        raise ApiError(410, "expired", EXPIRED)
+    return {"redirect": await run_in_threadpool(_complete, request, browser, flow,
+                                                allow=decision == "approve")}
 
 
 def _complete(request: Request, browser, flow: str, *, allow: bool) -> str:
     state = request.app.state
+    if allow:
+        target = _flow_connection(request, browser.user_id, flow)
+        if target is not None and target.completed_at is None:
+            raise ApiError(409, "incomplete", f"Finish setting up “{target.name}” first, then "
+                                              "connect again from Claude.")
     try:
         with state.db.session() as session:
             row = session.get(OAuthFlow, flow)
@@ -691,46 +653,3 @@ def _complete(request: Request, browser, flow: str, *, allow: bool) -> str:
             return deny_flow(session, flow, state.settings.issuer)
     except FlowNotFound as error:
         raise ApiError(410, "expired", EXPIRED) from error
-
-
-@router.get("/setup/done")
-def done(request: Request) -> dict[str, Any]:
-    browser = person(request)
-    with request.app.state.db.session() as session:
-        accounts = linked_usernames(session, request.app.state.secrets, browser.user_id)
-        rows = connections.list_for_user(session, browser.user_id)
-        found = [{"name": c.name, "platform": c.platform, "active": c.status == "active",
-                  "kind": "model" if connections.is_model(c) else "warehouse",
-                  "account": accounts.get(c.credential_id, "")} for c in rows]
-    return {"connections": found, "chatUrl": request.app.state.settings.claude_chat_url}
-
-
-# --- Claude's Connect page -----------------------------------------------------------------------
-
-
-@router.get("/connect")
-def connect_info(request: Request, flow: str = "") -> dict[str, Any]:
-    browser = person(request)
-    flow = flow_id(flow)
-    info = flow_info(request, flow)
-    if info is None:
-        raise ApiError(410, "expired", "This connection request has expired. Go back to "
-                                       "Claude and press Connect again.")
-    bind_flow(request, flow, browser.user_id)
-    with request.app.state.db.session() as session:
-        user = session.get(User, browser.user_id)
-        rows = connections.list_for_user(session, browser.user_id)
-        return {"app": info["app"], "email": user.email if user else "",
-                "connections": [{"name": c.name, "platform": c.platform} for c in rows]}
-
-
-@router.post("/connect/{decision}")
-async def connect_decide(request: Request, decision: str) -> dict[str, Any]:
-    browser, data = await change(request)
-    if decision not in ("approve", "deny"):
-        raise ApiError(404, "not_found", "Unknown decision.")
-    flow = flow_id(text(data, "flow"))
-    if not flow:
-        raise ApiError(410, "expired", EXPIRED)
-    return {"redirect": await run_in_threadpool(_complete, request, browser, flow,
-                                                allow=decision == "approve")}

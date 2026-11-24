@@ -21,7 +21,6 @@ import {
   Menu,
   Settings,
   Snowflake,
-  Sparkles,
   UserRound,
   X,
 } from "lucide-react";
@@ -30,7 +29,8 @@ import { Link, Navigate, Outlet, useLocation } from "react-router-dom";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { api, ApiError, go, setCsrf, useFlow, withFlow, type Session, type Status } from "@/lib/api";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { api, ApiError, go, setCsrf, useFlow, withFlow, type PartStatus, type Session, type Status } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 // --- session ---------------------------------------------------------------------------
@@ -60,9 +60,48 @@ export function useSession(): Session {
   return session;
 }
 
-export async function signOut() {
-  const done = await api.post<{ redirect: string }>("/api/logout");
-  go(done.redirect);
+/**
+ * Signing out, after an "Are you sure?" pop-up. `children` renders whatever opens it (the
+ * sidebar's icon, the button in Settings) and gets the function that asks.
+ */
+export function SignOut({ children }: { children: (ask: () => void) => ReactNode }) {
+  const session = useSession();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const confirm = async () => {
+    setBusy(true);
+    try {
+      const done = await api.post<{ redirect: string }>("/api/logout");
+      go(done.redirect);
+    } catch {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      {children(() => setOpen(true))}
+      <Dialog open={open} onOpenChange={(next) => !busy && setOpen(next)}>
+        <DialogContent>
+          <div className="pr-6">
+            <DialogTitle className="flex items-center gap-2">
+              <LogOut className="size-5 text-ink" /> Are you sure you want to sign out?
+            </DialogTitle>
+            <DialogDescription className="mt-2">
+              You're signed in as <strong className="text-ink">{session.email}</strong>. Your connections stay as they are and Claude can still use them; sign back in any time.
+            </DialogDescription>
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" disabled={busy} onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <Button disabled={busy} onClick={confirm}>
+              <LogOut /> Sign out
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
 }
 
 /** Where Microsoft sign-in starts, coming back to `next` (a page of this site). */
@@ -256,7 +295,7 @@ export function SplitPage({ children }: { children: ReactNode }) {
       <main className="relative flex min-h-screen flex-col bg-page px-6 py-8 sm:px-12 lg:rounded-l-[2rem] lg:bg-card lg:shadow-[-30px_0_60px_-40px_rgb(var(--shadow)/0.25)]">
         <Logo small className="mb-10 lg:hidden" />
         <div className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center">{children}</div>
-        <footer className="mx-auto w-full max-w-md border-t pt-5 text-center text-[11px] text-muted-foreground">
+        <footer className="mx-auto w-full max-w-md border-t pt-5 text-center text-[0.6875rem] text-muted-foreground">
           © {new Date().getFullYear()} JMAN Group · Read-only access to the data you choose
         </footer>
       </main>
@@ -302,7 +341,6 @@ export function AppShell() {
             <Menu />
           </NavButton>
         </header>
-        {flow && session.claude && session.signedIn && <ClaudeWaiting app={session.claude.app} flow={flow} here={pathname} />}
         <Outlet />
       </div>
     </div>
@@ -315,8 +353,8 @@ function Sidebar({ onClose }: { onClose?: () => void }) {
   const { pathname } = useLocation();
   const serverSetup = SERVER_SETUP.includes(pathname);
   const items = [
-    { to: "/app", label: "My connections", icon: Layers, active: pathname === "/app" },
-    { to: "/app/setup", label: "Add a new connection", icon: CirclePlus, active: pathname.startsWith("/app/setup") && !serverSetup },
+    { to: "/app", label: "My connections", icon: Layers, active: pathname === "/app" || (pathname.startsWith("/connection/") && pathname !== "/connection/new") },
+    { to: "/connection/new", label: "Add a new connection", icon: CirclePlus, active: pathname === "/connection/new" },
   ];
   return (
     <nav
@@ -336,7 +374,7 @@ function Sidebar({ onClose }: { onClose?: () => void }) {
       </div>
       {session.signedIn ? (
         <>
-          <p className="mt-10 mb-2 px-3 text-[11px] font-semibold tracking-wider text-nav-muted uppercase">Your data</p>
+          <p className="mt-10 mb-2 px-3 text-[0.6875rem] font-semibold tracking-wider text-nav-muted uppercase">Your data</p>
           <ul className="flex flex-col gap-1">
             {items.map((item) => (
               <li key={item.to}>
@@ -356,9 +394,13 @@ function Sidebar({ onClose }: { onClose?: () => void }) {
                 <div className="truncate text-sm font-bold">{session.name || session.email}</div>
                 <div className="truncate text-xs text-nav-muted">{session.email}</div>
               </div>
-              <NavButton label="Sign out" onClick={signOut}>
-                <LogOut />
-              </NavButton>
+              <SignOut>
+                {(ask) => (
+                  <NavButton label="Sign out" onClick={ask}>
+                    <LogOut />
+                  </NavButton>
+                )}
+              </SignOut>
             </div>
           </div>
         </>
@@ -397,25 +439,6 @@ function NavButton({ label, onClick, children }: { label: string; onClick: () =>
     >
       {children}
     </button>
-  );
-}
-
-/** Inside Claude's sign-in: a reminder that Claude waits, and the way back to its request. */
-function ClaudeWaiting({ app, flow, here }: { app: string; flow: string; here: string }) {
-  return (
-    <div className="bg-hero text-hero-foreground">
-      <div className="flex w-full flex-wrap items-center gap-x-4 gap-y-1 px-5 py-2.5 text-sm sm:px-8 lg:px-10">
-        <Sparkles className="size-4 text-[#57d3bd]" />
-        <span>
-          <strong>{app}</strong> is waiting: add your data, then save on the last step to return.
-        </span>
-        {here !== "/connect" && (
-          <Link to={withFlow("/connect", flow)} className="ml-auto font-semibold text-[#57d3bd] hover:underline">
-            Go to {app}'s request
-          </Link>
-        )}
-      </div>
-    </div>
   );
 }
 
@@ -526,12 +549,12 @@ export function EmptyState({ icon, title, children }: { icon: ReactNode; title: 
 // --- the guided setup's steps ------------------------------------------------------------------
 
 const SETUP_STEPS = [
-  { key: "platform", label: "Platform", hint: "Where your warehouses live" },
-  { key: "workspace", label: "Workspace", hint: "Pick one you can see" },
-  { key: "warehouses", label: "Data warehouses", hint: "Tick, connect, limit schemas" },
-  { key: "models", label: "Semantic models", hint: "Optional · Microsoft Fabric" },
-  { key: "review", label: "Review", hint: "Everything green?" },
-  { key: "instructions", label: "Instructions for Claude", hint: "Context for every answer" },
+  { key: "platform", label: "Warehouse platform", hint: "Fabric, Databricks or Snowflake" },
+  { key: "workspace", label: "Sign in and workspace", hint: "This connection's own sign-in" },
+  { key: "warehouses", label: "Data warehouse", hint: "One warehouse, its schemas" },
+  { key: "models", label: "Semantic model", hint: "Optional · Microsoft Fabric" },
+  { key: "instructions", label: "Instructions", hint: "Defaults or your own" },
+  { key: "connect", label: "Connect to Claude", hint: "This connection's MCP URL" },
 ] as const;
 
 export type SetupStep = (typeof SETUP_STEPS)[number]["key"];
@@ -540,7 +563,7 @@ export type SetupStep = (typeof SETUP_STEPS)[number]["key"];
 export function SetupSteps({ current }: { current: SetupStep }) {
   const at = SETUP_STEPS.findIndex((step) => step.key === current);
   return (
-    <Panel title="Add a new connection" className="hidden xl:block">
+    <Panel title="Connection setup" className="hidden xl:block">
       <ol aria-label="Setup steps" className="relative flex flex-col gap-1">
         {SETUP_STEPS.map((step, index) => {
           const done = index < at;
@@ -552,7 +575,7 @@ export function SetupSteps({ current }: { current: SetupStep }) {
               )}
               <span
                 className={cn(
-                  "relative z-10 grid size-[1.65rem] shrink-0 place-items-center rounded-full text-[11px] font-bold",
+                  "relative z-10 grid size-[1.65rem] shrink-0 place-items-center rounded-full text-[0.6875rem] font-bold",
                   done && "bg-mint text-mint-ink",
                   now && "bg-primary text-primary-foreground ring-4 ring-primary/15",
                   !done && !now && "border bg-card text-muted-foreground",
@@ -583,7 +606,7 @@ function SetupProgress({ current, className }: { current: SetupStep; className?:
         </span>
         <span className="text-muted-foreground">{at < SETUP_STEPS.length - 1 ? `Next: ${SETUP_STEPS[at + 1].label}` : "Last step"}</span>
       </div>
-      <div className="grid grid-cols-6 gap-1.5" aria-hidden>
+      <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${SETUP_STEPS.length}, minmax(0, 1fr))` }} aria-hidden>
         {SETUP_STEPS.map((step, index) => (
           <span key={step.key} className={cn("h-1.5 rounded-full", index < at ? "bg-mint-ink/70" : index === at ? "bg-primary" : "bg-muted")} />
         ))}
@@ -707,7 +730,8 @@ export function StatusBadge({ status }: { status: Status }) {
 export function SignInPrompt({ error }: { error: ApiError }) {
   const platform = error.data.platform as { key: string; label: string; signInLabel: string };
   const url = error.data.signInUrl as string;
-  if (url.startsWith("/app/")) return <Navigate replace to={url} />;
+  // Our own Sign in step (nothing chosen yet for this connection part): go straight there.
+  if (url.startsWith("/app/") || url.startsWith("/connection/")) return <Navigate replace to={url} />;
   const microsoft = /microsoft/i.test(platform.signInLabel);
   return (
     <div className="flex flex-col items-center gap-6 rounded-3xl border bg-card p-8 text-center shadow-soft sm:p-10">
@@ -732,30 +756,45 @@ export function LoadFailure({ error }: { error: ApiError }) {
   return <Notice error={error} />;
 }
 
-/** The address Claude's custom connector needs, with Copy and a link to Claude's settings. */
-export function ConnectorAddress() {
-  const session = useSession();
+/** A URL with a Copy button (a connection's MCP URL). */
+export function CopyUrl({ url, label = "URL" }: { url: string; label?: string }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
-    await navigator.clipboard.writeText(session.mcpUrl);
+    await navigator.clipboard.writeText(url);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1800);
   };
   return (
-    <div className="rounded-2xl border bg-muted/60 p-4 text-left">
-      <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-muted-foreground">
-        <span>Connector URL for Claude</span>
-        <a href={session.connectorsUrl} target="_blank" rel="noopener noreferrer" className="text-ink hover:underline">
-          Add to Claude ↗
-        </a>
-      </div>
-      <div className="flex items-center gap-2">
-        <code className="min-w-0 flex-1 truncate rounded-lg bg-card px-3 py-2 text-[13px]">{session.mcpUrl}</code>
-        <Button variant="outline" size="icon" onClick={copy} aria-label="Copy connector URL">
-          {copied ? <Check /> : <Copy />}
-        </Button>
-      </div>
+    <div className="flex min-w-0 items-center gap-2">
+      <code className="min-w-0 flex-1 truncate rounded-lg bg-card px-3 py-2 text-[0.8125rem] ring-1 ring-border" title={url}>
+        {url}
+      </code>
+      <Button variant="outline" size="icon" onClick={copy} aria-label={`Copy ${label}`}>
+        {copied ? <Check /> : <Copy />}
+      </Button>
     </div>
+  );
+}
+
+const PART_STATUS: Record<PartStatus, { label: string; variant: "success" | "warning" | "default" | "danger" | "outline" }> = {
+  active: { label: "Connected", variant: "success" },
+  expired: { label: "Expired", variant: "warning" },
+  needs_sign_in: { label: "Needs sign-in", variant: "warning" },
+  failed: { label: "Failed", variant: "danger" },
+  connecting: { label: "Connecting", variant: "default" },
+  pending: { label: "Not connected", variant: "warning" },
+  not_configured: { label: "Not set up", variant: "outline" },
+};
+
+/** One connection part's status (warehouse or semantic model). */
+export function PartStatusBadge({ status }: { status: PartStatus }) {
+  const { label, variant } = PART_STATUS[status] ?? PART_STATUS.not_configured;
+  return (
+    <Badge variant={variant}>
+      {status === "connecting" && <Loader2 className="animate-spin" />}
+      {status === "active" && <CheckCircle2 />}
+      {label}
+    </Badge>
   );
 }
 

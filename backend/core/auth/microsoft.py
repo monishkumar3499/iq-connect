@@ -20,7 +20,11 @@ from typing import Any
 from backend.core.auth.identity import SignInFailed
 from backend.core.configuration.app_registrations import EntraApp, MicrosoftApps
 from backend.core.configuration.settings import Settings
-from backend.core.dynamic_registry.base import AdapterError, CredentialRejected
+from backend.core.dynamic_registry.base import (
+    AdapterError,
+    CredentialExpired,
+    CredentialRejected,
+)
 
 
 class NotConfigured(Exception):
@@ -81,6 +85,9 @@ _FABRIC_API_SCOPE = "https://api.fabric.microsoft.com/.default"
 
 # MSAL errors that mean "this link is dead, the person must sign in again".
 _RELINK_ERRORS = {"invalid_grant", "interaction_required", "consent_required"}
+# AADSTS codes Microsoft uses for a refresh token that expired (inactivity, lifetime) rather
+# than one that was revoked or needs consent.
+_EXPIRED_CODES = {700082, 70043, 700084}
 _EARLY_REFRESH_SECONDS = 300
 _MAX_CACHED_TOKENS = 1000
 
@@ -177,6 +184,9 @@ class EntraTokens:
         if not isinstance(result, dict) or "access_token" not in result:
             error = (result or {}).get("error", "unknown_error")
             log.warning("Entra token exchange failed for credential %s: %s", credential_id, error)
+            codes = set((result or {}).get("error_codes") or [])
+            if error in _RELINK_ERRORS and codes & _EXPIRED_CODES:
+                raise CredentialExpired("Microsoft says this account's sign-in has expired.")
             if error in _RELINK_ERRORS:
                 raise CredentialRejected(
                     "Microsoft no longer accepts this account's sign-in (it expired, was "

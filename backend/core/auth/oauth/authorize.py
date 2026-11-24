@@ -33,6 +33,7 @@ from backend.core.auth.oauth.common import (
     new_secret,
     with_query,
 )
+from backend.core.auth.oauth.metadata import is_our_resource
 from backend.shared.models import OAuthCode, OAuthFlow
 
 log = logging.getLogger(__name__)
@@ -101,9 +102,13 @@ def authorize(request: Request) -> Response:
         challenge = params.get("code_challenge", "")
         if params.get("code_challenge_method") != "S256" or not _PKCE_CHALLENGE.match(challenge):
             return fail("invalid_request", "PKCE with code_challenge_method=S256 is required")
-        resource = params.get("resource") or settings.mcp_url
-        if resource != settings.mcp_url:
-            return fail("invalid_target", "This server only issues tokens for its own /mcp")
+        # One connector URL per platform when the services are split: a token is only ever
+        # for the one connector Claude asked for (its `aud`), checked again at that /mcp.
+        # Every token is for one connection's own MCP URL (its `aud`), checked again there.
+        resource = params.get("resource", "")
+        if not is_our_resource(state, resource):
+            return fail("invalid_target", "Use the MCP URL of one of your connections "
+                                          "(My connections in IQ Connect)")
 
         flow = OAuthFlow(
             id=new_secret(),

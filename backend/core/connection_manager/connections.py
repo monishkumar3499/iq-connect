@@ -69,11 +69,12 @@ def context_of(row: DataConnection) -> ConnectionContext:
 def create(session: Session, user: User, *, platform: str, name: str,
            scope: dict[str, Any], custom_prompt: str = "",
            settings: dict[str, Any] | None = None,
-           credential_id: uuid.UUID | None = None) -> DataConnection:
+           credential_id: uuid.UUID | None = None,
+           iq_connection_id: uuid.UUID | None = None) -> DataConnection:
     row = DataConnection(
         org_id=user.org_id, user_id=user.id, platform=platform, name=name.strip(),
         scope=scope, custom_prompt=custom_prompt, settings=settings or {},
-        credential_id=credential_id,
+        credential_id=credential_id, iq_connection_id=iq_connection_id,
     )
     session.add(row)
     session.flush()

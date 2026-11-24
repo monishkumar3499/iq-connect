@@ -40,6 +40,7 @@ from backend.core.connection_manager.credentials import read_secret, refresh_sec
 from backend.core.dynamic_registry.base import (
     AdapterError,
     ConnectionContext,
+    CredentialExpired,
     CredentialRejected,
     PlatformAdapter,
 )
@@ -117,11 +118,18 @@ class Pipeline:
                   token_scopes: tuple[str, ...] | None = None) -> Outcome:
         # 1: Claude's verified caller -- or, for the dashboard's "Test connection",
         # the signed-in browser user, passed in explicitly by that page.
-        person = user_id if user_id is not None else current_caller().user_id
+        caller = current_caller() if user_id is None else None
+        person = user_id if user_id is not None else caller.user_id
+        # Claude comes in through one connection's own MCP URL and reaches only that
+        # connection's resources. The web app's own calls (Test connection) are not limited.
+        within = caller.connection_id if caller else None
+        if caller is not None and within is None:
+            raise ToolError("Connect through one of your connections' own MCP URLs (My "
+                            "connections in IQ Connect).")
         started = time.perf_counter()
         try:
             resolved = await asyncio.to_thread(                               # 2
-                self._resolve, person, connection_name, allow_needs_signin
+                self._resolve, person, connection_name, allow_needs_signin, within
             )
         except Unresolved as refused:
             await asyncio.to_thread(
@@ -160,7 +168,9 @@ class Pipeline:
             await asyncio.to_thread(audit, "rejected", error=str(error))
             raise ToolError(f"Query rejected: {error}") from None
         except CredentialRejected as error:
-            await asyncio.to_thread(self._mark_needs_signin, resolved.credential_id)
+            await asyncio.to_thread(self._mark_needs_signin, resolved.credential_id,
+                                    "expired" if isinstance(error, CredentialExpired)
+                                    else "needs_signin")
             await asyncio.to_thread(audit, "error", error=str(error))
             raise ToolError(
                 f"{error} The connection '{ctx.name}' now needs you to sign in again."
@@ -187,15 +197,19 @@ class Pipeline:
     # --- step 2: the connection (and its decrypted login) ------------------------
 
     def _resolve(self, user_id: uuid.UUID, connection_name: str,
-                 allow_needs_signin: bool = False) -> Resolved:
+                 allow_needs_signin: bool = False,
+                 within: uuid.UUID | None = None) -> Resolved:
         with self.db.session() as session:
             user = session.get(User, user_id)
             if user is None:
                 raise Unresolved("Your account was removed. Reconnect the connector in Claude.")
             try:
                 row = connections.find_by_name(session, user_id, connection_name)
+                if within is not None and row.iq_connection_id != within:
+                    raise connections.ConnectionNotFound(connection_name)
             except connections.ConnectionNotFound:
-                names = [c.name for c in connections.list_for_user(session, user_id)]
+                names = [c.name for c in connections.list_for_user(session, user_id)
+                         if within is None or c.iq_connection_id == within]
                 listed = ", ".join(f"'{n}'" for n in names) or "none yet"
                 raise Unresolved(
                     f"You have no connection named '{connection_name}'. Your connections: "
@@ -264,16 +278,19 @@ class Pipeline:
             if credential is not None:
                 refresh_secret(session, self.secrets, credential, secret)
 
-    def _mark_needs_signin(self, credential_id: uuid.UUID | None) -> None:
+    def _mark_needs_signin(self, credential_id: uuid.UUID | None,
+                           status: str = "needs_signin") -> None:
+        # A credential belongs to one connection part (its slot), so this marks only that
+        # part -- the connection's other part and other connections are untouched.
         if credential_id is None:
             return
         with self.db.session() as session:
             session.execute(
                 update(DataConnection)
                 .where(DataConnection.credential_id == credential_id)
-                .values(status="needs_signin")
+                .values(status=status)
             )
-        log.warning("Connections using credential %s now need sign-in", credential_id)
+        log.warning("Connections using credential %s are now %s", credential_id, status)
 
     async def audit_simple(self, tool: str, outcome: str, started: float) -> None:
         """Audit a call that touches no connection (list_connections)."""

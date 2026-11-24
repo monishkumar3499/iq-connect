@@ -9,7 +9,7 @@ import uuid
 from typing import Any
 from urllib.parse import urlencode
 
-from backend.core.connection_manager.credentials import linked_account, provider_token, save_link
+from backend.core.connection_manager.credentials import provider_token, save_link
 from backend.core.connection_manager.drivers import (
     MODEL,
     Field,
@@ -21,6 +21,7 @@ from backend.core.connection_manager.drivers import (
     check_values,
     find,
 )
+from backend.core.connection_manager.iq_connections import Part
 from backend.core.connection_manager.platform_accounts import (
     AccountInfo,
     find_account,
@@ -67,9 +68,10 @@ class FabricSetup(PlatformSetup):
     model_note = ("Power BI / Fabric semantic models, queried with read-only DAX. Needs the "
                   "Power BI permission on the app registration and Build access to the model.")
 
-    def __init__(self, state: Any, user_id: uuid.UUID) -> None:
-        super().__init__(state, user_id)
-        self.chosen: AccountInfo | None = find_account(state.db, user_id, "fabric", "")
+    def __init__(self, state: Any, user_id: uuid.UUID, part: Part) -> None:
+        super().__init__(state, user_id, part)
+        self.chosen: AccountInfo | None = find_account(state.db, user_id, "fabric", "",
+                                                       self.slot)
 
     # --- which sign-in ------------------------------------------------------------------
 
@@ -87,7 +89,7 @@ class FabricSetup(PlatformSetup):
         return self.state.fabric_sp if self._service_principal() else self.state.entra
 
     def credential_id(self) -> uuid.UUID | None:
-        return self._service_principal() or linked_account(self.state.db, self.user_id, "entra")
+        return self._service_principal() or self.microsoft()
 
     def linked(self) -> bool:
         return self.credential_id() is not None
@@ -101,7 +103,8 @@ class FabricSetup(PlatformSetup):
             # the person picks how to sign in.
             return self.sign_in_page(back_to)
         # Signed in with Microsoft, but Fabric wasn't granted (or the link expired).
-        return "/auth/platform/entra/start?" + urlencode({"next": back_to, "platform": "fabric"})
+        return "/auth/platform/entra/start?" + urlencode(
+            {"next": back_to, "platform": "fabric", "slot": self.slot})
 
     def methods(self) -> list[Method]:
         microsoft = self.state.entra.ready()
@@ -129,14 +132,14 @@ class FabricSetup(PlatformSetup):
     def save_sign_in(self, method: str, values: dict[str, Any], next_page: str) -> str:
         chosen = self.method(method)
         if chosen.key == SSO:
-            credential_id = linked_account(self.state.db, self.user_id, "entra")
+            credential_id = self.microsoft()
             with self.state.db.session() as session:
                 save_account(session, user_id=self.user_id, platform="fabric", address="",
-                             method=SSO, credential_id=credential_id)
+                             method=SSO, credential_id=credential_id, slot=self.slot)
             if credential_id is not None:
                 return next_page
-            return "/auth/platform/entra/start?" + urlencode({"next": next_page,
-                                                               "platform": "fabric"})
+            return "/auth/platform/entra/start?" + urlencode(
+                {"next": next_page, "platform": "fabric", "slot": self.slot})
         given = check_values(chosen, values)
         try:
             tenant_id, client_id, client_secret = check_service_principal_fields(
@@ -153,9 +156,9 @@ class FabricSetup(PlatformSetup):
                 account=f"{tenant_id}:{client_id}",
                 secret={"tenant_id": tenant_id, "client_id": client_id,
                         "client_secret": client_secret,
-                        "username": f"Service principal {client_id}"})
+                        "username": f"Service principal {client_id}"}, slot=self.slot)
             save_account(session, user_id=self.user_id, platform="fabric", address="",
-                         method=SERVICE_PRINCIPAL, credential_id=credential.id)
+                         method=SERVICE_PRINCIPAL, credential_id=credential.id, slot=self.slot)
         return next_page
 
     def accounts(self) -> list[dict[str, str]]:
@@ -164,14 +167,14 @@ class FabricSetup(PlatformSetup):
         method = SERVICE_PRINCIPAL if self._service_principal() else SSO
         return [{"id": str(self.chosen.id) if self.chosen else "sso", "address": "",
                  "method": method, "methodLabel": METHOD_LABELS[method],
-                 "username": self.account(), "next": self.page("/app/setup/fabric")}]
+                 "username": self.account(), "next": self.workspaces_page()}]
 
     # --- browsing -----------------------------------------------------------------------
 
     def _token(self, scope: str) -> str:
         state = self.state
         return provider_token(state.db, state.secrets, self._tokens(), self.provider,
-                              self.user_id, scope, self._service_principal())[1]
+                              self.user_id, scope, self.credential_id(), self.slot)[1]
 
     def _api(self) -> Any:
         return self.state.fabric_api(self._token(FABRIC_API_SCOPE))

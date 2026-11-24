@@ -1,6 +1,7 @@
 """
-Databricks setup: the person's own workspaces (each signed in with Microsoft on Azure, or
-with Databricks OAuth), then each workspace's SQL warehouses, catalogs and schemas.
+Databricks setup: the person's own workspaces (each signed in with Microsoft on Azure, a
+personal access token, or Databricks OAuth), then each workspace's SQL warehouses, catalogs
+and schemas.
 """
 
 from __future__ import annotations
@@ -8,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 
-from backend.core.connection_manager.credentials import linked_account, save_secret
+from backend.core.connection_manager.credentials import linked_account, save_link, save_secret
 from backend.core.connection_manager.drivers import (
     AccountPlatformSetup,
     Field,
@@ -25,9 +26,12 @@ from backend.core.security.policy import check_query
 from backend.platforms.databricks.auth import (
     AZURE_DATABRICKS_SCOPE,
     DATABRICKS_OAUTH,
+    PAT,
+    PAT_PROVIDER,
     SSO,
     TOKEN_SCOPE,
     DatabricksRejected,
+    check_token,
     check_workspace,
     workspace_host,
 )
@@ -45,7 +49,8 @@ class DatabricksSetup(AccountPlatformSetup):
     label = "Databricks"
     has_catalogs = True
     method_labels = {SSO: "Microsoft account (Azure Databricks)",
-                     DATABRICKS_OAUTH: "Databricks sign-in"}
+                     PAT: "Personal access token",
+                     DATABRICKS_OAUTH: "Databricks OAuth (client ID and secret)"}
     warehouse_note = ("SQL warehouses you may use. Each one you pick becomes its own "
                       "connection, limited to the catalog and schemas you choose for it.")
     model_note = "Databricks has no semantic models in IQ Connect; use SQL warehouses."
@@ -55,7 +60,15 @@ class DatabricksSetup(AccountPlatformSetup):
     def how(self, account: AccountInfo) -> tuple[str, Any, str]:
         if account.method == DATABRICKS_OAUTH:
             return "databricks", self.state.databricks_oauth, TOKEN_SCOPE
+        if account.method == PAT:
+            return PAT_PROVIDER, self.state.platforms.token_providers[PAT_PROVIDER], TOKEN_SCOPE
         return "entra", self.state.entra, AZURE_DATABRICKS_SCOPE
+
+    def sign_in_url(self, back_to: str) -> str:
+        # A token can't be renewed by a browser round trip: the person enters a new one.
+        if self.current is not None and self.current.method == PAT:
+            return self.sign_in_page(back_to)
+        return super().sign_in_url(back_to)
 
     def default_account(self) -> AccountInfo | None:
         settings = self.state.settings
@@ -65,9 +78,10 @@ class DatabricksSetup(AccountPlatformSetup):
         provider = "databricks" if method == DATABRICKS_OAUTH else "entra"
         if method == SSO and not settings.databricks_host.endswith(".azuredatabricks.net"):
             return None
-        if linked_account(self.state.db, self.user_id, provider) is None:
+        if linked_account(self.state.db, self.user_id, provider, self.slot) is None:
             return None
-        return AccountInfo(None, self.key, _hostname(settings.databricks_host), method)
+        return AccountInfo(None, self.key, _hostname(settings.databricks_host), method,
+                           slot=self.slot)
 
     def methods(self) -> list[Method]:
         settings = self.state.settings
@@ -83,6 +97,17 @@ class DatabricksSetup(AccountPlatformSetup):
                    recommended=True, available=self.state.entra.ready(),
                    why_not="Microsoft sign-in isn't set up on this server yet.",
                    fields=(host,)),
+            Method(PAT, self.method_labels[PAT],
+                   "A token you create in your workspace (Settings -> Developer -> Access "
+                   "tokens), on any cloud. Claude sees what you can see. Give it an expiry "
+                   "date; when it expires or is revoked, enter a new one here.",
+                   fields=(
+                       Field("host", host.label, "https://adb-1234567890.12.azuredatabricks.net",
+                             value=default_host),
+                       Field("token", "Personal access token", "dapi...", secret=True,
+                             hint="Checked with your workspace, stored encrypted and never "
+                                  "shown again."),
+                   )),
             Method(DATABRICKS_OAUTH, self.method_labels[DATABRICKS_OAUTH],
                    "Databricks' own sign-in, on any cloud. Needs an OAuth App connection in "
                    "your Databricks account console (scopes all-apis, offline_access).",
@@ -104,6 +129,8 @@ class DatabricksSetup(AccountPlatformSetup):
         settings = self.state.settings
         try:
             host = workspace_host(given["host"], azure_only=chosen.key == SSO)
+            if chosen.key == PAT:
+                return self._save_token(host, given["token"])
             if chosen.key == SSO:
                 check_workspace(http, host)
             else:
@@ -121,12 +148,13 @@ class DatabricksSetup(AccountPlatformSetup):
         address = _hostname(host)
         target = self.warehouses_page(address)
         if chosen.key == SSO:
-            credential_id = linked_account(self.state.db, self.user_id, "entra")
+            credential_id = self.microsoft()
             account_id = self.keep(address=address, method=SSO, credential_id=credential_id)
             if credential_id is not None:
                 return target
             return "/auth/platform/entra/start?" + urlencode(
-                {"next": target, "platform": self.key, "account": str(account_id)})
+                {"next": target, "platform": self.key, "account": str(account_id),
+                 "slot": self.slot})
         secret: dict[str, Any] = {"host": host}
         if server_app:
             secret["server_app"] = True
@@ -137,12 +165,30 @@ class DatabricksSetup(AccountPlatformSetup):
             if user is None:
                 raise SetupProblem("Sign in again.")
             credential = save_secret(session, self.state.secrets, user=user,
-                                     provider="databricks", account=host, secret=secret)
+                                     provider="databricks", account=host, secret=secret,
+                                     slot=self.slot)
             credential_id = credential.id
         account_id = self.keep(address=address, method=DATABRICKS_OAUTH,
                                credential_id=credential_id)
         return "/auth/platform/databricks/start?" + urlencode(
             {"next": target, "account": str(account_id)})
+
+    def _save_token(self, host: str, token: str) -> str:
+        """A personal access token: checked with the workspace, then stored encrypted."""
+        username = check_token(self.state.databricks_oauth.http, host, token)
+        with self.state.db.session() as session:
+            user = session.get(User, self.user_id)
+            if user is None:
+                raise SetupProblem("Sign in again.")
+            # save_link: a new token brings this part's connection back to active.
+            credential = save_link(session, self.state.secrets, user=user,
+                                   provider=PAT_PROVIDER, account=host,
+                                   secret={"host": host, "token": token.strip(),
+                                           "username": username}, slot=self.slot)
+            credential_id = credential.id
+        address = _hostname(host)
+        self.keep(address=address, method=PAT, credential_id=credential_id)
+        return self.warehouses_page(address)
 
     # --- browsing -----------------------------------------------------------------------
 

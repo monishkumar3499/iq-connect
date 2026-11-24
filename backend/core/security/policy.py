@@ -40,8 +40,6 @@ _DENIED_FUNCTIONS = frozenset({
     "fn_xe_file_target_read_file", "fn_trace_gettable", "fn_dblog", "fn_dump_dblog",
     # Snowflake: files on stages.
     "get_presigned_url", "build_scoped_file_url", "build_stage_file_url",
-    # SQLite (demo data): extensions and files.
-    "load_extension", "readfile", "writefile", "edit", "fts3_tokenizer",
 })
 _DENIED_PREFIXES = (
     "ai_",      # Databricks AI functions: send data to a model and bill for it

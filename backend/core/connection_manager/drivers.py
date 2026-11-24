@@ -5,6 +5,11 @@ probed), plus the list of platforms this server offers.
 
 Each platform implements its driver in `platforms/<name>/tools/discovery.py`; the dynamic
 registry (`core/dynamic_registry/registry.py`) knows which ones exist.
+
+A driver always works for one part of one connection (`Part`: its warehouse or its
+semantic model): every sign-in, platform account and pick it reads or writes is that part's
+own (its slot), and every page it sends the person to is under that part's address
+(/connection/<id>/warehouse/<platform>/..., /connection/<id>/semantic-model/fabric/...).
 """
 
 from __future__ import annotations
@@ -12,16 +17,18 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import urlencode
 
 from sqlalchemy import select
 
 from backend.core.connection_manager.credentials import (
     NotLinked,
+    adopt_microsoft,
     linked_account,
     provider_token,
     read_secret,
 )
+from backend.core.connection_manager.iq_connections import Part
 from backend.core.connection_manager.platform_accounts import (
     AccountInfo,
     list_accounts,
@@ -104,7 +111,7 @@ def check_values(method: Method, values: dict[str, Any]) -> dict[str, str]:
 
 
 class PlatformSetup:
-    """One platform's setup driver, for one person. `state` is the app's state."""
+    """One platform's setup driver, for one connection part of one person."""
 
     key = ""
     label = ""
@@ -116,11 +123,11 @@ class PlatformSetup:
     warehouse_note = ""
     model_note = ""
 
-    def __init__(self, state: Any, user_id: uuid.UUID) -> None:
+    def __init__(self, state: Any, user_id: uuid.UUID, part: Part) -> None:
         self.state = state
         self.user_id = user_id
-        # Claude's sign-in id, when the setup runs inside it: kept on every page we send to.
-        self.flow = ""
+        self.part = part
+        self.slot = part.slot
 
     # --- signing in -------------------------------------------------------------------
 
@@ -142,26 +149,33 @@ class PlatformSetup:
         """The person's existing sign-ins for this platform, for the Sign in step."""
         return []
 
-    def page(self, path: str) -> str:
-        """One of our setup pages, with Claude's sign-in id kept."""
-        return path + ("?" + urlencode({"flow": self.flow}) if self.flow else "")
+    def workspaces_page(self) -> str:
+        """This part's workspace step for this platform."""
+        return f"{self.part.path}/{self.key}"
+
+    def warehouses_page(self, workspace_id: str) -> str:
+        """This part's resource step in one workspace (warehouses, or semantic models)."""
+        return f"{self.part.path}/{self.key}/ws/{workspace_id}"
+
+    def owns_page(self, path: str) -> bool:
+        """Whether `path` is one of this part's own setup pages for this platform."""
+        return path.startswith(f"{self.part.path}/{self.key}") and "//" not in path
 
     def sign_in_page(self, back_to: str) -> str:
-        """
-        Our own Sign in step for this platform. Claude's sign-in id and the step to come
-        back to (`back_to`, one of this platform's own setup pages) travel with it.
-        """
-        query = parse_qs(urlsplit(back_to).query)
-        flow = self.flow or (query.get("flow") or [""])[0]
-        params = {"flow": flow} if flow else {}
-        if back_to.startswith(f"/app/setup/{self.key}") and "then=" in back_to:
-            params["next"] = back_to
-        path = f"/app/setup/{self.key}/sign-in"
-        return path + ("?" + urlencode(params) if params else "")
+        """Our own Sign in step for this part, coming back to `back_to` (one of its pages)."""
+        path = f"{self.part.path}/{self.key}/auth"
+        return path + ("?" + urlencode({"next": back_to}) if self.owns_page(back_to) else "")
+
+    def microsoft(self) -> uuid.UUID | None:
+        """This part's Microsoft sign-in (an earlier one is copied in, never shared)."""
+        return adopt_microsoft(self.state.db, self.user_id, self.slot)
 
     def linked(self) -> bool:
-        return self.provider is None or linked_account(
-            self.state.db, self.user_id, self.provider) is not None
+        if self.provider is None:
+            return True
+        if self.provider == "entra":
+            return self.microsoft() is not None
+        return linked_account(self.state.db, self.user_id, self.provider, self.slot) is not None
 
     def username(self, credential_id: uuid.UUID | None = None) -> str:
         """The signed-in account's name (an email or app), for "which account is this?"."""
@@ -170,7 +184,7 @@ class PlatformSetup:
         with self.state.db.session() as session:
             query = select(Credential).where(Credential.user_id == self.user_id)
             query = query.where(Credential.id == credential_id) if credential_id else \
-                query.where(Credential.provider == self.provider)
+                query.where(Credential.provider == self.provider, Credential.slot == self.slot)
             credential = session.scalars(query).first()
             if credential is None:
                 return ""
@@ -248,8 +262,8 @@ class AccountPlatformSetup(PlatformSetup):
     provider = None
     method_labels: dict[str, str] = {}
 
-    def __init__(self, state: Any, user_id: uuid.UUID) -> None:
-        super().__init__(state, user_id)
+    def __init__(self, state: Any, user_id: uuid.UUID, part: Part) -> None:
+        super().__init__(state, user_id, part)
         # The account the current request is about: platform sign-ins go back to it.
         self.current: AccountInfo | None = None
 
@@ -266,7 +280,7 @@ class AccountPlatformSetup(PlatformSetup):
     # --- shared -----------------------------------------------------------------------
 
     def all_accounts(self) -> list[AccountInfo]:
-        found = list_accounts(self.state.db, self.user_id, self.key)
+        found = list_accounts(self.state.db, self.user_id, self.key, self.slot)
         default = self.default_account()
         if default is not None and all(a.address != default.address for a in found):
             found.append(default)
@@ -282,8 +296,9 @@ class AccountPlatformSetup(PlatformSetup):
     def credential_for(self, account: AccountInfo) -> uuid.UUID | None:
         provider = self.how(account)[0]
         if provider == "entra":
-            return linked_account(self.state.db, self.user_id, "entra")
-        return account.credential_id or linked_account(self.state.db, self.user_id, provider)
+            return self.microsoft()
+        return account.credential_id or linked_account(self.state.db, self.user_id, provider,
+                                                       self.slot)
 
     def secret_for(self, account: AccountInfo) -> dict[str, Any]:
         provider, tokens, scope = self.how(account)
@@ -291,7 +306,7 @@ class AccountPlatformSetup(PlatformSetup):
         if credential_id is None:
             raise NotLinked()
         token = provider_token(self.state.db, self.state.secrets, tokens, provider,
-                               self.user_id, scope, credential_id)[1]
+                               self.user_id, scope, credential_id, self.slot)[1]
         return {"access_tokens": {scope: token}}
 
     def linked(self) -> bool:
@@ -316,7 +331,8 @@ class AccountPlatformSetup(PlatformSetup):
         if account is None:
             return self.sign_in_page(back_to)
         provider = self.how(account)[0]
-        query = {"next": back_to, "platform": self.key, "account": str(account.id or "")}
+        query = {"next": back_to, "platform": self.key, "account": str(account.id or ""),
+                 "slot": self.slot}
         if provider == "entra":
             return "/auth/platform/entra/start?" + urlencode(query)
         if account.id is None:
@@ -328,10 +344,7 @@ class AccountPlatformSetup(PlatformSetup):
         with self.state.db.session() as session:
             return save_account(session, user_id=self.user_id, platform=self.key,
                                 address=address, method=method, options=options,
-                                credential_id=credential_id)
-
-    def warehouses_page(self, address: str) -> str:
-        return self.page(f"/app/setup/{self.key}/ws/{address}/warehouses")
+                                credential_id=credential_id, slot=self.slot)
 
 
 MICROSOFT_SETUP = "/app/setup/microsoft"
@@ -357,9 +370,9 @@ def platform_statuses(state: Any) -> list[PlatformStatus]:
     return [plugin.status(state) for plugin in state.platforms.plugins()]
 
 
-def platform_for(state: Any, key: str, user_id: uuid.UUID) -> PlatformSetup | None:
-    """The setup driver for a platform this server can set up, else None."""
+def platform_for(state: Any, key: str, user_id: uuid.UUID, part: Part) -> PlatformSetup | None:
+    """The setup driver for a platform this server can set up, for one part, else None."""
     plugin = state.platforms.plugin(key)
     if plugin is None or not plugin.status(state).available:
         return None
-    return plugin.setup(state, user_id)
+    return plugin.setup(state, user_id, part)

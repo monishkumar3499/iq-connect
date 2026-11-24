@@ -30,7 +30,7 @@ default and marked recommended):
 | Platform | Main choice | Alternative |
 |---|---|---|
 | Microsoft Fabric | Microsoft SSO (Entra delegated, queries run as the person) | Service principal: tenant ID, client ID, client secret entered by the person, stored encrypted on their credential; queries run as that app |
-| Databricks (Azure 90% of the time) | Microsoft SSO for Azure Databricks (`AzureDatabricks/user_impersonation`) | Databricks OAuth (U2M, PKCE) with an account-console App connection |
+| Databricks (Azure 90% of the time) | Microsoft SSO for Azure Databricks (`AzureDatabricks/user_impersonation`) | 2nd: personal access token (the person's own, encrypted); 3rd: Databricks OAuth (U2M, PKCE) with an account-console App connection (client ID + secret) |
 | Snowflake | Microsoft SSO through Snowflake External OAuth (one Entra scope per role) | Snowflake OAuth (code + PKCE) for a custom security integration |
 
 - **Each person brings their own workspace/account**: their Databricks workspace URL, their
@@ -42,10 +42,41 @@ default and marked recommended):
 - Every tool call runs inside the connection's scope, read-only, and is audited. The common
   MCP tool interface stays identical across platforms.
 
-**Deployment.** One service on port 8000 serves all three platforms behind one connector URL
-(the AWS plan in README section 18: Route 53 -> ALB -> one EC2 in the private subnet ->
-container port 8000). The same image runs locally with `docker compose up --build`
-(`docker-compose.yml`: PostgreSQL + the service).
+**Connections (owner's design, 2026-11-19; README 5.2).** "Add a new connection" creates an
+`IqConnection` with its own id (`/connection/<id>/setup`): one warehouse (any platform), an
+optional Fabric semantic model, its own instructions, and its own MCP URL
+`<PUBLIC_BASE_URL>/<warehouse platform>/mcp/<id>` (one Claude custom connector each).
+- Each part (warehouse, model) is a *slot* `<id>:warehouse|model`: its credential, platform
+  account, setup pick and resource carry it. Never share a sign-in between parts or
+  connections; a Microsoft sign-in is copied in (`adopt_microsoft`). Reconnecting or losing
+  one part must never affect another part or connection.
+- Every connection-specific API and route checks ownership (another person's id = 404).
+- Instructions: defaults in `core/dynamic_registry/instructions.py`, per-connection overrides,
+  delivered in MCP `initialize`; `MANDATORY_GUARDRAILS` is always appended and customisation
+  must never weaken enforcement (policy, scope, limits, audit stay in code).
+- Claude cannot pre-fill a custom connector: "Connect to Claude" copies the URL and opens
+  Claude's connector settings; don't build anything that assumes otherwise.
+
+**Deployment (owner's decision, 2026-11-16).** One central endpoint routes to one container
+per platform on a single VM: **fabric :8000** (also the web app, sign-in and Claude's OAuth
+server), **databricks :8001**, **snowflake :8002** -- same image, `MCP_PLATFORM` per container,
+each connection's URL `<PUBLIC_BASE_URL>/<warehouse platform>/mcp/<id>` is served by its
+platform's container (the only MCP endpoint; the person-wide `/<platform>/mcp` connectors were
+removed 2026-11-20). Locally the gateway is nginx
+(`deploy/gateway/nginx.conf`); in AWS the ALB's path rules do the same (README section 18:
+Route 53 -> ALB -> one EC2 in the private subnet -> ports 8000/8001/8002). One
+`docker compose up --build` starts everything (gateway, three services, a one-shot `iq-init`
+for keys + migrations, PostgreSQL 17); the dev team uses the same file.
+- **Python 3.13 everywhere** (image, AWS, venvs, `requires-python`, ruff `py313`).
+- **PostgreSQL** from `POSTGRES_HOST/PORT/DB/USER/PASSWORD/SSLMODE` (the owner's password goes
+  in `.env`; pgAdmin connects on localhost:5432). Moving to AWS RDS = new host +
+  `POSTGRES_SSLMODE=require`. PostgreSQL is the only database (SQLite was removed,
+  2026-11-16); `DATABASE_URL` only as an override.
+- Keep every container able to serve the web app (no in-process state; everything in the
+  database or signed cookies): the gateway falls back to :8001/:8002 when :8000 is down.
+- Claude's calls through a connection's URL reach only that connection's warehouse and
+  semantic model; the web app's own calls (Test connection, `check-connections`) are never
+  limited.
 
 ## Code layout
 
@@ -67,6 +98,7 @@ backend/
                           common tools, discovery.py = setup driver, __init__.py = PLATFORM plugin)
   shared/                 database.py (engine, sessions, column types), models.py, migrations/
 frontend/                 the React app
+deploy/gateway/           nginx.conf: the central endpoint's routing (mirrors the AWS ALB rules)
 ```
 
 Adding a platform = adding a folder under `backend/platforms/` with a `PLATFORM` plugin.
@@ -78,8 +110,11 @@ These restrictions remain in effect:
 
 - Do not store usernames and passwords for any platform, password-based session caches, or a
   combined "SSO or username/password" option. ("Snowflake auth" means Snowflake OAuth.)
-- Do not store Databricks personal access tokens (PATs). Use OAuth (Microsoft SSO or
-  Databricks OAuth).
+- Databricks personal access tokens (PATs) are allowed only as the person's own sign-in
+  method (owner's decision, 2026-11-16, second choice after Microsoft SSO): entered by the
+  person, checked against their workspace, envelope-encrypted, never logged or returned,
+  sent only to that Databricks host. Never a shared/server PAT and never a PAT setting in
+  `.env`.
 - Do not change the Microsoft account re-linking behaviour to reattach previously
   disconnected Fabric connections without resolving and testing the documented issue first
   (README section 20).
@@ -99,7 +134,11 @@ explain the restriction and offer the supported alternative.
 ## The user and how to work with them
 
 - The user works on Windows and uses PowerShell. Docker runs inside WSL (Ubuntu).
-- The virtual environment is `.venv` (`.venv\Scripts\python.exe`, Python 3.14).
+- The virtual environment is `.venv` (`.venv\Scripts\python.exe`). The project targets
+  Python 3.13; the existing `.venv` is still 3.14 until the user recreates it with 3.13
+  themselves (never delete or recreate it yourself).
+- Docker in WSL stops when the last WSL window closes: keep a WSL session open while the
+  stack must stay up. `docker compose` needs the `docker-compose-v2` package (user installs).
 - Explain technical steps in simple language. Give copy-pasteable commands in separate code
   blocks, say which terminal to use and what output to expect.
 - The user likes interactive explanations and diagrams, with code examples where useful.

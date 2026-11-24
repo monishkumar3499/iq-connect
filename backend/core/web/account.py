@@ -45,6 +45,7 @@ from backend.shared.models import (
     AuditEvent,
     Credential,
     DataConnection,
+    IqConnection,
     OAuthClient,
     OAuthRefreshToken,
     Org,
@@ -109,7 +110,7 @@ def dashboard(request: Request) -> dict[str, Any]:
             "stats": {"answered": stats.get("ok", 0), "refused": stats.get("rejected", 0),
                       "calls": sum(stats.values()),
                       "averageSeconds": round(average_ms / 1000, 1) if average_ms else None},
-            "connections": [_connection(c, accounts, picks.get(c.id)) for c in rows],
+            "connections": [connection_json(c, accounts, picks.get(c.id)) for c in rows],
             "activity": [
                 {"at": a.occurred_at.isoformat(), "tool": a.tool,
                  "connection": names.get(a.connection_id, ""), "outcome": a.outcome,
@@ -122,7 +123,8 @@ def dashboard(request: Request) -> dict[str, Any]:
         }
 
 
-def _connection(row: DataConnection, accounts: dict, pick: SetupItem | None) -> dict[str, Any]:
+def connection_json(row: DataConnection, accounts: dict,
+                    pick: SetupItem | None) -> dict[str, Any]:
     model = connections.is_model(row)
     return {
         "id": str(row.id), "name": row.name, "platform": row.platform,
@@ -215,8 +217,11 @@ async def disconnect_app(request: Request) -> dict[str, Any]:
 async def unlink_microsoft(request: Request) -> dict[str, Any]:
     browser, _ = await change(request)
     with request.app.state.db.session() as session:
+        # Only the person-wide link made while signing in to IQ Connect: each connection
+        # part has its own sign-in, managed (reconnected, removed) on that connection.
         for credential in session.scalars(select(Credential).where(
-                Credential.user_id == browser.user_id, Credential.provider == "entra")).all():
+                Credential.user_id == browser.user_id, Credential.provider == "entra",
+                Credential.slot == "")).all():
             # Connections keep their name, scope and notes and wait for a new sign-in.
             # Known gap: linking again does NOT reattach them (README section 20).
             session.execute(update(DataConnection)
@@ -281,7 +286,17 @@ def _mark_active(state, connection_id) -> None:
 # --- the account itself (Settings) ----------------------------------------------------------------
 
 PROVIDER_LABELS = {"entra": "Microsoft", "databricks": "Databricks", "snowflake": "Snowflake",
-                   "fabric_sp": "Fabric service principal"}
+                   "fabric_sp": "Fabric service principal",
+                   "databricks_pat": "Databricks access token"}
+
+
+def _login_label(credential: Credential, names: dict[str, str]) -> str:
+    label = PROVIDER_LABELS.get(credential.provider, credential.provider)
+    connection, _, part = credential.slot.partition(":")
+    if not connection:
+        return f"{label} (your IQ Connect sign-in)" if credential.provider == "entra" else label
+    where = "semantic model" if part == "model" else "warehouse"
+    return f"{label} · {names.get(connection, 'a deleted connection')} ({where})"
 
 
 @router.get("/account")
@@ -300,6 +315,9 @@ def account(request: Request) -> dict[str, Any]:
             .group_by(DataConnection.credential_id)).all())
         logins = session.scalars(select(Credential).where(Credential.user_id == user.id)
                                  .order_by(Credential.created_at)).all()
+        # Which connection (and part) each sign-in belongs to: every part has its own.
+        names = {str(i): n for i, n in session.execute(
+            select(IqConnection.id, IqConnection.name).where(IqConnection.user_id == user.id))}
         return {
             "id": str(user.id), "name": user.display_name, "email": user.email,
             "organization": org.name if org else "", "isAdmin": user.is_admin,
@@ -308,7 +326,7 @@ def account(request: Request) -> dict[str, Any]:
             "createdAt": user.created_at.isoformat() if user.created_at else None,
             "lastSignIn": user.last_login_at.isoformat() if user.last_login_at else None,
             "signIns": [{"provider": c.provider,
-                         "label": PROVIDER_LABELS.get(c.provider, c.provider),
+                         "label": _login_label(c, names),
                          "account": usernames.get(c.id, ""), "connections": used.get(c.id, 0),
                          "since": c.created_at.isoformat() if c.created_at else None}
                         for c in logins],

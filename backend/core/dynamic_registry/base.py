@@ -30,6 +30,14 @@ class CredentialRejected(AdapterError):
     """
 
 
+class CredentialExpired(CredentialRejected):
+    """
+    The platform said the stored login *expired* (not refused or revoked): the connections
+    using it are marked "expired" instead of "needs sign-in". Either way, signing in again
+    repairs them.
+    """
+
+
 @dataclass(frozen=True)
 class ConnectionContext:
     """What an adapter needs to know about the connection it serves right now."""
