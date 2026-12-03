@@ -123,7 +123,7 @@ export function Platforms() {
               <PlatformMark platform={platform.key} className="size-14 shrink-0 rounded-2xl p-3" />
               <div className="flex min-w-0 flex-1 flex-col gap-3">
                 <div>
-                  <div className="text-lg font-bold">{platform.label}</div>
+                  <div className="text-lg font-extrabold">{platform.label}</div>
                   <p className="mt-1 text-sm text-ink/80">{PLATFORM_NOTES[platform.key] ?? ""}</p>
                   <p className="mt-1 text-xs text-muted-foreground">Sign in with: {platform.setupUrl ? platform.whyNot : platform.how}</p>
                 </div>
@@ -216,7 +216,7 @@ export function WorkspacePicker() {
           >
             <PlatformMark platform={platform} />
             <div className="min-w-0 flex-1">
-              <div className="truncate font-bold">{workspace.name}</div>
+              <div className="truncate font-extrabold">{workspace.name}</div>
               <div className="truncate text-sm text-muted-foreground">{workspace.detail || "Workspace"}</div>
             </div>
             <span className="grid size-9 shrink-0 place-items-center rounded-full bg-lavender text-ink transition group-hover:bg-primary group-hover:text-primary-foreground">
@@ -233,7 +233,7 @@ export function WorkspacePicker() {
               <Building2 className="size-5" />
             </span>
             <div className="min-w-0 flex-1">
-              <div className="truncate font-bold">Use another {platform === "snowflake" ? "account" : "workspace"}</div>
+              <div className="truncate font-extrabold">Use another {platform === "snowflake" ? "account" : "workspace"}</div>
               <div className="truncate text-sm text-muted-foreground">Sign in to another one of yours</div>
             </div>
           </Link>
@@ -316,7 +316,7 @@ function ResourcePicker({
                   {ticked ? <Check className="size-5" /> : <Icon className="size-5" />}
                 </span>
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-base font-bold">{resource.name}</div>
+                  <div className="truncate text-base font-extrabold">{resource.name}</div>
                   <div className="truncate text-sm text-muted-foreground">{resource.detail}</div>
                 </div>
                 {item && <StatusBadge status={item.status} />}
@@ -423,9 +423,9 @@ function WarehousesStep() {
       step="warehouses"
       actions={
         data?.platform.hasCatalogs && data.catalogs.length > 0 ? (
-          <label className="flex items-center gap-3 rounded-2xl border bg-card py-1.5 pr-1.5 pl-4 text-sm font-semibold shadow-soft">
+          <label className="flex items-center gap-3 rounded-2xl border bg-card py-1.5 pr-1.5 pl-4 text-sm font-extrabold shadow-soft">
             {catalogLabel}
-            <select value={data.catalog} onChange={(event) => setSearch(new URLSearchParams({ catalog: event.target.value }))} className="h-9 rounded-xl border bg-background px-3 font-medium">
+            <select value={data.catalog} onChange={(event) => setSearch(new URLSearchParams({ catalog: event.target.value }))} className="h-9 rounded-xl border bg-background px-3">
               {data.catalogs.map((catalog) => (
                 <option key={catalog}>{catalog}</option>
               ))}
@@ -599,7 +599,7 @@ export function SchemaDialog({
               {shown.map((schema) => (
                 <label key={schema} className={cn("flex cursor-pointer items-center gap-3 rounded-xl border px-4 py-3 transition hover:bg-muted", chosen.includes(schema) && "border-primary/50 bg-lavender/60")}>
                   <Checkbox checked={chosen.includes(schema)} onCheckedChange={(on) => setTicked(on === true ? [...chosen, schema] : chosen.filter((s) => s !== schema))} />
-                  <span className="truncate font-semibold">{schema}</span>
+                  <span className="truncate font-extrabold">{schema}</span>
                 </label>
               ))}
             </div>

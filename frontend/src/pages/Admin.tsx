@@ -98,7 +98,7 @@ export function MicrosoftSetup() {
         <Card>
           <div className="flex items-center gap-3">
             <PlatformMark platform="fabric" />
-            <h2 className="text-lg font-bold">{data.status ? "Replace the app registration" : "Your Entra app"}</h2>
+            <h2 className="text-lg font-extrabold">{data.status ? "Replace the app registration" : "Your Entra app"}</h2>
           </div>
           <Notice error={action.error} />
           <form onSubmit={save} className="grid gap-5">
@@ -113,7 +113,7 @@ export function MicrosoftSetup() {
             </Button>
           </form>
           <details className="text-sm text-muted-foreground">
-            <summary className="cursor-pointer font-semibold text-ink">Where do I find these?</summary>
+            <summary className="cursor-pointer font-extrabold text-ink">Where do I find these?</summary>
             <ol className="mt-3 list-decimal space-y-1.5 pl-5">
               <li>Azure portal → Microsoft Entra ID → App registrations → your app (any organizational directory).</li>
               <li>Overview: Application (client) ID. Certificates &amp; secrets: a new client secret's Value.</li>

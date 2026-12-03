@@ -24,6 +24,7 @@ import {
   StatTile,
   useToast,
 } from "@/components/layout";
+import { ConfirmDelete } from "@/components/confirm-delete";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -41,7 +42,7 @@ export function MyConnections() {
   const toast = useToast();
   const action = useAction();
   const [filter, setFilter] = useState("");
-  const [deleting, setDeleting] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<IqConnection | null>(null);
   const all = found.data?.connections ?? [];
   const shown = all.filter((c) =>
     matches(`${c.name} ${c.id} ${c.parts.warehouse.platformLabel} ${c.parts.warehouse.workspace} ${c.parts.warehouse.item?.name ?? ""}`, filter),
@@ -49,7 +50,6 @@ export function MyConnections() {
   const attention = all.filter((c) => Object.values(c.parts).some((p) => ["expired", "needs_sign_in", "failed"].includes(p.status))).length;
   const remove = async (connection: IqConnection) => {
     if (await action.run(() => api.delete(`/api/iq-connections/${connection.id}`))) {
-      setDeleting(null);
       toast(`Deleted “${connection.name}”. Claude can no longer use its URL.`);
       found.reload();
     }
@@ -87,20 +87,20 @@ export function MyConnections() {
           ) : (
             <div className="grid gap-5 @4xl:grid-cols-2 @[110rem]:grid-cols-3">
               {shown.map((connection) => (
-                <ConnectionCard
-                  key={connection.id}
-                  connection={connection}
-                  confirming={deleting === connection.id}
-                  busy={action.busy}
-                  onDelete={() => setDeleting(connection.id)}
-                  onCancel={() => setDeleting(null)}
-                  onConfirm={() => remove(connection)}
-                />
+                <ConnectionCard key={connection.id} connection={connection} onDelete={() => setDeleting(connection)} />
               ))}
             </div>
           )}
         </div>
       )}
+      <ConfirmDelete
+        open={!!deleting}
+        onOpenChange={(open) => !open && setDeleting(null)}
+        title={`Delete “${deleting?.name ?? ""}”?`}
+        onConfirm={() => (deleting ? remove(deleting) : Promise.resolve())}
+      >
+        This removes the connection, its warehouse and semantic model sign-ins, and Claude's access to its MCP URL. It can't be undone.
+      </ConfirmDelete>
     </Page>
   );
 }
@@ -112,8 +112,8 @@ function PartLine({ label, part }: { label: string; part: ConnectionPart }) {
       <span className="flex min-w-0 items-center gap-2">
         {part.platform ? <PlatformMark platform={part.platform} className="size-6 shrink-0 bg-transparent p-0" /> : <span className="size-6 shrink-0" />}
         <span className="min-w-0">
-          <span className="block text-xs font-semibold text-muted-foreground">{label}</span>
-          <span className="block truncate font-semibold">
+          <span className="block text-xs font-extrabold text-muted-foreground">{label}</span>
+          <span className="block truncate font-extrabold">
             {part.status === "not_configured" ? "Not set up" : [part.platformLabel, part.workspace, what].filter(Boolean).join(" · ")}
           </span>
         </span>
@@ -123,21 +123,7 @@ function PartLine({ label, part }: { label: string; part: ConnectionPart }) {
   );
 }
 
-function ConnectionCard({
-  connection,
-  confirming,
-  busy,
-  onDelete,
-  onCancel,
-  onConfirm,
-}: {
-  connection: IqConnection;
-  confirming: boolean;
-  busy: boolean;
-  onDelete: () => void;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
+function ConnectionCard({ connection, onDelete }: { connection: IqConnection; onDelete: () => void }) {
   const warehouse = connection.parts.warehouse;
   const page = `/connection/${connection.id}/setup`;
   const reconnect = warehouse.platform ? `${warehouse.path}/${warehouse.platform}/auth` : `/connection/${connection.id}/warehouse`;
@@ -148,7 +134,7 @@ function ConnectionCard({
           <Plug className="size-5" />
         </span>
         <div className="min-w-0 flex-1">
-          <h3 className="truncate text-base font-bold" title={connection.name}>
+          <h3 className="truncate text-base font-extrabold" title={connection.name}>
             {connection.name}
           </h3>
           <p className="truncate font-mono text-xs text-muted-foreground" title={connection.id}>
@@ -161,10 +147,10 @@ function ConnectionCard({
         <PartLine label="Data warehouse" part={warehouse} />
         <PartLine label="Semantic model" part={connection.parts.model} />
         <div className="flex items-center justify-between gap-3 border-t pt-3 text-xs">
-          <span className="flex items-center gap-1.5 font-semibold text-muted-foreground">
+          <span className="flex items-center gap-1.5 font-extrabold text-muted-foreground">
             <ScrollText className="size-3.5" /> Instructions
           </span>
-          <span className="font-semibold">{connection.instructions.useDefaults ? "IQ Connect defaults" : "Customised"}</span>
+          <span className="font-extrabold">{connection.instructions.useDefaults ? "IQ Connect defaults" : "Customised"}</span>
         </div>
       </div>
       <div className="mx-5 mt-3">
@@ -174,35 +160,21 @@ function ConnectionCard({
         <span className="mr-auto flex items-center gap-1.5 text-xs text-muted-foreground">
           <CalendarDays className="size-3.5" /> Added {formatDate(connection.createdAt)}
         </span>
-        {confirming ? (
-          <>
-            <span className="text-sm font-semibold text-destructive">Delete for good?</span>
-            <Button size="sm" variant="destructive" disabled={busy} onClick={onConfirm}>
-              Yes, delete
-            </Button>
-            <Button size="sm" variant="ghost" onClick={onCancel}>
-              Keep it
-            </Button>
-          </>
-        ) : (
-          <>
-            <Button size="sm" variant="ghost" className="text-destructive hover:bg-blush hover:text-destructive" onClick={onDelete}>
-              <Trash2 /> Delete
-            </Button>
-            {warehouse.status !== "not_configured" && (
-              <Button asChild size="sm" variant="outline">
-                <Link to={reconnect}>
-                  <RotateCw /> Reconnect
-                </Link>
-              </Button>
-            )}
-            <Button asChild size="sm">
-              <Link to={page}>
-                <Pencil /> {connection.complete ? "Edit" : "Continue setup"}
-              </Link>
-            </Button>
-          </>
+        <Button size="sm" variant="ghost" className="text-destructive hover:bg-blush hover:text-destructive" onClick={onDelete}>
+          <Trash2 /> Delete
+        </Button>
+        {warehouse.status !== "not_configured" && (
+          <Button asChild size="sm" variant="outline">
+            <Link to={reconnect}>
+              <RotateCw /> Reconnect
+            </Link>
+          </Button>
         )}
+        <Button asChild size="sm">
+          <Link to={page}>
+            <Pencil /> {connection.complete ? "Edit" : "Continue setup"}
+          </Link>
+        </Button>
       </div>
     </article>
   );
@@ -220,8 +192,8 @@ function accountOf(connection: Connection) {
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-col gap-1 rounded-xl bg-muted/70 px-3.5 py-2.5">
-      <dt className="text-xs font-semibold text-muted-foreground">{label}</dt>
-      <dd className="line-clamp-2 min-w-0 text-sm font-semibold break-words">{children}</dd>
+      <dt className="text-xs font-extrabold text-muted-foreground">{label}</dt>
+      <dd className="line-clamp-2 min-w-0 text-sm font-extrabold break-words">{children}</dd>
     </div>
   );
 }
@@ -281,7 +253,7 @@ export function EditConnection({
 
         <div className="grid gap-6 p-6 md:grid-cols-[1fr_1.15fr]">
           <section className="flex min-w-0 flex-col gap-3">
-            <h3 className="text-sm font-bold">Details</h3>
+            <h3 className="text-sm font-extrabold">Details</h3>
             <dl className="grid grid-cols-2 gap-2.5">
               <Fact label="Platform">{PLATFORM_LABELS[connection.platform] ?? connection.platform}</Fact>
               <Fact label="Type">{model ? "Semantic model" : "Data warehouse"}</Fact>
@@ -294,7 +266,7 @@ export function EditConnection({
               <div className="flex flex-col gap-3 rounded-xl border p-4">
                 <div className="flex items-center justify-between gap-3">
                   <div>
-                    <div className="text-sm font-bold">Schemas Claude can read</div>
+                    <div className="text-sm font-extrabold">Schemas Claude can read</div>
                     <div className="text-xs text-muted-foreground">{connection.schemas.length} selected</div>
                   </div>
                   <Button size="sm" variant="secondary" onClick={() => setLimiting(true)}>
@@ -307,7 +279,7 @@ export function EditConnection({
           </section>
 
           <section className="flex min-w-0 flex-col gap-4">
-            <h3 className="text-sm font-bold">Edit</h3>
+            <h3 className="text-sm font-extrabold">Edit</h3>
             <div className="grid gap-2">
               <Label htmlFor="conn-name">Name Claude uses</Label>
               <Input id="conn-name" value={name} maxLength={100} onChange={(event) => setName(event.target.value)} />
@@ -335,28 +307,21 @@ export function EditConnection({
                 {result.lines.map((line) => (
                   <p key={line}>{line}</p>
                 ))}
-                {result.relink && <p className="font-semibold">Use Reconnect on this connection to sign in again.</p>}
+                {result.relink && <p className="font-extrabold">Use Reconnect on this connection to sign in again.</p>}
               </div>
             )}
           </div>
         )}
 
         <div className="flex flex-wrap items-center gap-2 rounded-b-2xl border-t bg-muted/40 px-6 py-4">
-          {confirmDelete ? (
-            <span className="flex flex-wrap items-center gap-2">
-              <span className="text-sm font-semibold text-destructive">Delete for good?</span>
-              <Button size="sm" variant="destructive" disabled={action.busy} onClick={remove}>
-                Yes, delete
-              </Button>
-              <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(false)}>
-                Keep it
-              </Button>
-            </span>
-          ) : (
-            <Button variant="ghost" className="text-destructive hover:bg-blush hover:text-destructive" disabled={action.busy} onClick={() => setConfirmDelete(true)}>
-              <Trash2 /> Delete
-            </Button>
-          )}
+          <Button variant="ghost" className="text-destructive hover:bg-blush hover:text-destructive" disabled={action.busy} onClick={() => setConfirmDelete(true)}>
+            <Trash2 /> Delete
+          </Button>
+          <ConfirmDelete open={confirmDelete} onOpenChange={setConfirmDelete} title={`Delete “${connection.name}”?`} onConfirm={remove}>
+            {model
+              ? "This removes the semantic model from the connection. Claude can no longer use it; the warehouse is not affected."
+              : "This removes the warehouse from the connection. Claude can no longer read it."}
+          </ConfirmDelete>
           <div className="ml-auto flex flex-wrap gap-2">
             <Button variant="outline" disabled={action.busy} onClick={test}>
               <Activity /> Test

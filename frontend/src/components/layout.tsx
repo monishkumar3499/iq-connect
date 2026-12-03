@@ -24,6 +24,7 @@ import {
   UserRound,
   X,
 } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { Link, Navigate, Outlet, useLocation } from "react-router-dom";
 
@@ -130,12 +131,18 @@ function ToastProvider({ children }: { children: ReactNode }) {
     <ToastContext.Provider value={show}>
       {children}
       <div aria-live="polite" className="pointer-events-none fixed right-4 bottom-4 z-[60] flex w-[min(24rem,calc(100vw-2rem))] flex-col gap-2">
+        <AnimatePresence initial={false}>
         {toasts.map((toast) => (
-          <div
+          <motion.div
             key={toast.id}
             role="status"
+            layout
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, x: 24 }}
+            transition={{ duration: 0.25, ease: "easeOut" }}
             className={cn(
-              "toast-in pointer-events-auto flex items-start gap-3 rounded-2xl border bg-card px-4 py-3 text-sm font-medium shadow-float",
+              "pointer-events-auto flex items-start gap-3 rounded-2xl border bg-card px-4 py-3 text-sm shadow-float",
               toast.tone === "danger" && "border-blush-ink/30",
             )}
           >
@@ -144,8 +151,9 @@ function ToastProvider({ children }: { children: ReactNode }) {
             <button type="button" aria-label="Dismiss" className="cursor-pointer text-muted-foreground hover:text-ink" onClick={() => setToasts((now) => now.filter((t) => t.id !== toast.id))}>
               <X className="size-4" />
             </button>
-          </div>
+          </motion.div>
         ))}
+        </AnimatePresence>
       </div>
     </ToastContext.Provider>
   );
@@ -160,12 +168,12 @@ export function useToast() {
 export function Logo({ className, small = false, to = "/setup", onNav = false }: { className?: string; small?: boolean; to?: string; onNav?: boolean }) {
   return (
     <Link to={to} className={cn("flex items-baseline gap-3", onNav ? "text-nav-foreground" : "text-ink", className)}>
-      <span className={cn("leading-none font-extrabold tracking-tight whitespace-nowrap", small ? "text-[1.45rem]" : "text-[1.65rem]")}>
+      <span className={cn("font-display leading-none font-extrabold tracking-tight whitespace-nowrap", small ? "text-[1.5rem]" : "text-[1.75rem]")}>
         IQ<span className="text-teal">·</span>Connect
       </span>
       <span
         className={cn(
-          "border-l pl-3 font-medium whitespace-nowrap",
+          "border-l pl-3 font-extralight whitespace-nowrap",
           onNav ? "border-nav-foreground/25 text-nav-foreground/80" : "border-ink/20 text-ink/80",
           small ? "text-xs" : "text-sm",
         )}
@@ -189,7 +197,7 @@ export function MicrosoftLogo({ className }: { className?: string }) {
 
 const MARKS: Record<string, { tint: string; node: ReactNode }> = {
   fabric: {
-    tint: "bg-mint",
+    tint: "bg-lavender",
     node: (
       <svg viewBox="0 0 32 32" className="size-full" aria-hidden>
         <defs>
@@ -205,7 +213,7 @@ const MARKS: Record<string, { tint: string; node: ReactNode }> = {
     ),
   },
   databricks: {
-    tint: "bg-blush",
+    tint: "bg-lavender",
     node: (
       <svg viewBox="0 0 32 32" className="size-full" aria-hidden>
         <path d="M16 4l12 6.5-12 6.5-12-6.5z" fill="#ff3621" />
@@ -214,7 +222,7 @@ const MARKS: Record<string, { tint: string; node: ReactNode }> = {
       </svg>
     ),
   },
-  snowflake: { tint: "bg-[#e8f4fd]", node: <Snowflake className="size-full text-[#29b5e8]" strokeWidth={2.2} /> },
+  snowflake: { tint: "bg-lavender", node: <Snowflake className="size-full text-[#29b5e8]" strokeWidth={2.2} /> },
   demo: { tint: "bg-lavender", node: <Database className="size-full text-ink" strokeWidth={2} /> },
 };
 
@@ -238,65 +246,81 @@ export function Initials({ name, email, className }: { name?: string; email?: st
   const source = (name || email || "?").trim();
   const letters = source.includes(" ") ? source.split(/\s+/).slice(0, 2).map((part) => part[0]) : [source[0]];
   return (
-    <span className={cn("grid size-9 shrink-0 place-items-center rounded-full bg-primary text-xs font-bold text-primary-foreground uppercase", className)}>
+    <span className={cn("grid size-9 shrink-0 place-items-center rounded-full bg-primary text-xs font-extrabold text-primary-foreground uppercase", className)}>
       {letters.join("")}
     </span>
   );
 }
 
-// --- the floating card collage ---------------------------------------------------------
+// --- the entry look ----------------------------------------------------------------------
 
-const CARDS = [
-  { tag: "Warehouse", title: "SalesWH", line: "dbo · sales · finance", chip: "Connected", tone: "success" },
-  { tag: "Ask Claude", title: "Revenue by region, last quarter?", line: "Fabric · 312 ms" },
-  { tag: "Semantic model", title: "Sales Model", line: "Net revenue · Margin %", chip: "DAX", tone: "default" },
-  { tag: "Databricks", title: "Shared SQL · main", line: "Unity Catalog", chip: "Running", tone: "success" },
-  { tag: "Policy", title: "Read-only, always", line: "Writes are refused" },
-  { tag: "Audit", title: "Every query recorded", line: "Who · what · when", chip: "On", tone: "success" },
-  { tag: "Ask Claude", title: "Top 10 customers by margin?", line: "Databricks · 1.2 s" },
-  { tag: "Instructions", title: "Revenue = net of returns", line: "Applied to every answer" },
-  { tag: "Single sign-on", title: "Microsoft Entra", line: "Your own permissions", chip: "SSO", tone: "default" },
-] as const;
+/** The one orchestrated reveal: each `Rise` child lifts in after the one before it. */
+const RISE = { hidden: { opacity: 0, y: 18 }, shown: { opacity: 1, y: 0, transition: { duration: 0.6, ease: [0.22, 1, 0.36, 1] } } } as const;
+const STAGGER = { hidden: {}, shown: { transition: { staggerChildren: 0.09, delayChildren: 0.05 } } } as const;
 
-export function Collage({ className }: { className?: string }) {
+function Rise({ className, children }: { className?: string; children: ReactNode }) {
   return (
-    <div aria-hidden className={cn("collage pointer-events-none relative overflow-hidden select-none", className)}>
-      <div className="collage-grid absolute -inset-24 grid grid-cols-3 gap-6 p-10">
-        {[...CARDS, ...CARDS].map((card, index) => (
-          <div
-            key={index}
-            className={cn("float-card rounded-2xl border border-card/80 bg-card/75 p-5 shadow-soft backdrop-blur", index % 4 === 3 && "opacity-60 blur-[1.5px]")}
-          >
-            <div className="mb-2 text-xs font-semibold text-ink/50">{card.tag}</div>
-            <div className="text-[1.05rem] leading-snug font-bold text-ink/85">{card.title}</div>
-            <div className="mt-1 text-sm text-ink/55">{card.line}</div>
-            {"chip" in card && (
-              <Badge variant={card.tone} className="mt-3">
-                {card.chip}
-              </Badge>
-            )}
-          </div>
-        ))}
-      </div>
-    </div>
+    <motion.div variants={RISE} className={className}>
+      {children}
+    </motion.div>
   );
 }
 
-// --- the entry look ----------------------------------------------------------------------
+/** What IQ Connect promises, in the hero: three facts, not features. */
+const PROMISES = [
+  { title: "Read-only, always", line: "Every statement is checked before it runs. Writes are refused." },
+  { title: "Runs as you", line: "Your own sign-in and permissions on Fabric, Databricks or Snowflake." },
+  { title: "Every query recorded", line: "Who asked, what ran, how long it took." },
+] as const;
 
-/** The landing look: the collage on the left, one panel on the right. */
+/** The entry hero: deep ink with depth, the promise in display type, then the facts. */
+function Hero() {
+  return (
+    <motion.div initial="hidden" animate="shown" variants={STAGGER} className="hero-atmosphere relative flex h-full flex-col overflow-hidden px-12 pt-10 pb-12 text-hero-foreground">
+      <div aria-hidden className="hero-grid pointer-events-none absolute inset-x-0 bottom-0 h-1/2" />
+      <Rise>
+        <Logo small onNav />
+      </Rise>
+      {/* Centred in the space below the logo, a touch above the middle. */}
+      <div className="relative my-auto max-w-xl pb-10">
+        <Rise>
+          <h2 className="font-display text-[3.75rem] leading-[0.95] font-extrabold tracking-tight xl:text-[4.5rem]">Ask your warehouse.</h2>
+        </Rise>
+        <Rise>
+          <p className="mt-3 font-display text-[2.25rem] leading-tight font-extralight text-hero-foreground/85 xl:text-[2.6rem]">Claude answers from your own data.</p>
+        </Rise>
+        <ul className="mt-12 grid gap-5 border-t border-hero-foreground/15 pt-8 xl:grid-cols-3">
+          {PROMISES.map((promise) => (
+            <Rise key={promise.title}>
+              <li className="list-none">
+                <span className="mb-3 block h-0.5 w-8 bg-teal" aria-hidden />
+                <div className="text-sm font-extrabold">{promise.title}</div>
+                <div className="mt-1 text-[0.8125rem] leading-snug text-hero-foreground/70">{promise.line}</div>
+              </li>
+            </Rise>
+          ))}
+        </ul>
+      </div>
+    </motion.div>
+  );
+}
+
+/** The landing look: the hero on the left, one panel on the right. */
 export function SplitPage({ children }: { children: ReactNode }) {
   return (
     <div className="grid min-h-screen lg:grid-cols-[1.25fr_1fr]">
       <div className="relative hidden lg:block">
-        <Collage className="absolute inset-0" />
-        <Logo small className="absolute top-10 left-12 z-10" />
+        <div className="sticky top-0 h-screen">
+          <Hero />
+        </div>
       </div>
-      <main className="relative flex min-h-screen flex-col bg-page px-6 py-8 sm:px-12 lg:rounded-l-[2rem] lg:bg-card lg:shadow-[-30px_0_60px_-40px_rgb(var(--shadow)/0.25)]">
+      <main className="backdrop relative flex min-h-screen flex-col px-6 py-8 sm:px-12 lg:bg-card">
         <Logo small className="mb-10 lg:hidden" />
-        <div className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center">{children}</div>
+        <motion.div initial="hidden" animate="shown" variants={STAGGER} className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center">
+          <Rise>{children}</Rise>
+        </motion.div>
         <footer className="mx-auto w-full max-w-md border-t pt-5 text-center text-[0.6875rem] text-muted-foreground">
-          © {new Date().getFullYear()} JMAN Group · Read-only access to the data you choose
+          © {new Date().getFullYear()} JMAN Group. Read-only access to the data you choose.
         </footer>
       </main>
     </div>
@@ -324,7 +348,7 @@ export function AppShell() {
     return <Navigate replace to={flow ? withFlow("/connect", flow) : "/setup"} />;
   }
   return (
-    <div className="collage min-h-screen">
+    <div className="backdrop min-h-screen">
       <aside className="fixed inset-y-0 left-0 z-30 hidden lg:flex">
         <Sidebar />
       </aside>
@@ -374,7 +398,7 @@ function Sidebar({ onClose }: { onClose?: () => void }) {
       </div>
       {session.signedIn ? (
         <>
-          <p className="mt-10 mb-2 px-3 text-[0.6875rem] font-semibold tracking-wider text-nav-muted uppercase">Your data</p>
+          <p className="mt-10 mb-2 px-3 text-xs text-nav-muted">Your data</p>
           <ul className="flex flex-col gap-1">
             {items.map((item) => (
               <li key={item.to}>
@@ -391,7 +415,7 @@ function Sidebar({ onClose }: { onClose?: () => void }) {
             <div className="flex items-center gap-3 rounded-2xl bg-nav-raised p-3 ring-1 ring-nav-foreground/10">
               <Initials name={session.name} email={session.email} className="bg-nav-active text-nav-active-foreground" />
               <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-bold">{session.name || session.email}</div>
+                <div className="truncate text-sm font-extrabold">{session.name || session.email}</div>
                 <div className="truncate text-xs text-nav-muted">{session.email}</div>
               </div>
               <SignOut>
@@ -417,7 +441,7 @@ function NavItem({ to, icon: Icon, active, children }: { to: string; icon: typeo
       to={to}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold transition",
+        "flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-extrabold transition",
         active ? "bg-nav-active text-nav-active-foreground shadow-[0_10px_30px_-14px_rgb(0_0_0/0.6)]" : "text-nav-foreground/75 hover:bg-nav-raised hover:text-nav-foreground",
       )}
     >
@@ -471,36 +495,46 @@ export function Page({
   children: ReactNode;
 }) {
   return (
-    <main className="w-full min-w-0 flex-1 px-5 py-6 sm:px-8 lg:px-10 lg:py-8">
+    <motion.main initial="hidden" animate="shown" variants={STAGGER} className="w-full min-w-0 flex-1 px-5 py-6 sm:px-8 lg:px-10 lg:py-8">
       {back && (
-        <Link to={back.to} className="group mb-5 inline-flex items-center gap-2 rounded-lg py-1 pr-2 text-sm font-semibold text-muted-foreground hover:text-ink">
+        <Rise>
+        <Link to={back.to} className="group mb-5 inline-flex items-center gap-2 rounded-lg py-1 pr-2 text-sm font-extrabold text-muted-foreground hover:text-ink">
           <span className="grid size-7 place-items-center rounded-full border bg-card transition group-hover:-translate-x-0.5 group-hover:border-ink/30">
             <ArrowLeft className="size-3.5" />
           </span>
           {back.label}
         </Link>
+        </Rise>
       )}
+      <Rise>
       <header className="mb-7 flex flex-wrap items-center justify-between gap-x-6 gap-y-4">
         <div className="flex min-w-0 items-center gap-4">
           {icon && <span className="hidden size-14 shrink-0 place-items-center rounded-2xl bg-card text-ink shadow-soft ring-1 ring-border sm:grid [&_svg]:size-6">{icon}</span>}
           <div className="min-w-0">
-            {eyebrow && <p className="mb-1 text-xs font-bold tracking-[0.08em] text-mint-ink uppercase">{eyebrow}</p>}
-            <h1 className="text-[1.75rem] leading-tight font-extrabold tracking-tight text-ink sm:text-[2rem]">{title}</h1>
+            {eyebrow && <p className="mb-1 text-sm text-mint-ink">{eyebrow}</p>}
+            <h1 className="font-display text-[2rem] leading-[1.05] font-extrabold tracking-tight text-ink sm:text-[2.5rem]">{title}</h1>
             {hook && <p className="mt-1.5 max-w-2xl text-[0.95rem] text-muted-foreground">{hook}</p>}
           </div>
         </div>
         {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
       </header>
-      {step && <SetupProgress current={step} className={aside ? "xl:hidden" : undefined} />}
-      {aside ? (
-        <div className="grid items-start gap-8 xl:grid-cols-[minmax(0,1fr)_20rem]">
-          <div className="@container min-w-0">{children}</div>
-          <aside className="flex flex-col gap-5 xl:sticky xl:top-8">{aside}</aside>
-        </div>
-      ) : (
-        <div className="@container">{children}</div>
+      </Rise>
+      {step && (
+        <Rise>
+          <SetupProgress current={step} className={aside ? "xl:hidden" : undefined} />
+        </Rise>
       )}
-    </main>
+      <Rise>
+        {aside ? (
+          <div className="grid items-start gap-8 xl:grid-cols-[minmax(0,1fr)_20rem]">
+            <div className="@container min-w-0">{children}</div>
+            <aside className="flex flex-col gap-5 xl:sticky xl:top-8">{aside}</aside>
+          </div>
+        ) : (
+          <div className="@container">{children}</div>
+        )}
+      </Rise>
+    </motion.main>
   );
 }
 
@@ -510,7 +544,7 @@ export function Panel({ title, icon, action, children, className }: { title?: Re
     <section className={cn("rounded-2xl border bg-card p-5 shadow-soft", className)}>
       {title && (
         <div className="mb-4 flex items-center gap-2.5">
-          <h2 className="flex flex-1 items-center gap-2.5 text-sm font-bold text-ink [&_svg]:size-4 [&_svg]:text-mint-ink">
+          <h2 className="flex flex-1 items-center gap-2.5 text-sm font-extrabold text-ink [&_svg]:size-4 [&_svg]:text-mint-ink">
             {icon}
             {title}
           </h2>
@@ -529,8 +563,8 @@ export function StatTile({ icon, label, value, tone = "default", className }: { 
     <div className={cn("flex items-center gap-4 rounded-2xl border bg-card p-4 shadow-soft", className)}>
       <span className={cn("grid size-11 shrink-0 place-items-center rounded-xl [&_svg]:size-5", tones[tone])}>{icon}</span>
       <div className="min-w-0">
-        <div className="text-2xl leading-none font-extrabold text-ink">{value}</div>
-        <div className="mt-1 text-xs leading-snug font-medium text-muted-foreground">{label}</div>
+        <div className="font-display text-[2rem] leading-none font-extrabold text-ink">{value}</div>
+        <div className="mt-1 text-xs leading-snug text-muted-foreground">{label}</div>
       </div>
     </div>
   );
@@ -540,7 +574,7 @@ export function EmptyState({ icon, title, children }: { icon: ReactNode; title: 
   return (
     <div className="flex flex-col items-center gap-3 rounded-3xl border border-dashed bg-card/60 px-6 py-14 text-center">
       <span className="grid size-14 place-items-center rounded-2xl bg-lavender text-ink [&_svg]:size-6">{icon}</span>
-      <h2 className="text-lg font-bold">{title}</h2>
+      <h2 className="font-display text-xl font-extrabold">{title}</h2>
       <div className="max-w-md text-sm text-muted-foreground">{children}</div>
     </div>
   );
@@ -549,15 +583,84 @@ export function EmptyState({ icon, title, children }: { icon: ReactNode; title: 
 // --- the guided setup's steps ------------------------------------------------------------------
 
 const SETUP_STEPS = [
-  { key: "platform", label: "Warehouse platform", hint: "Fabric, Databricks or Snowflake" },
-  { key: "workspace", label: "Sign in and workspace", hint: "This connection's own sign-in" },
-  { key: "warehouses", label: "Data warehouse", hint: "One warehouse, its schemas" },
-  { key: "models", label: "Semantic model", hint: "Optional · Microsoft Fabric" },
-  { key: "instructions", label: "Instructions", hint: "Defaults or your own" },
-  { key: "connect", label: "Connect to Claude", hint: "This connection's MCP URL" },
+  {
+    key: "platform",
+    label: "Warehouse platform",
+    hint: "Fabric, Databricks or Snowflake",
+    detail: "Choose where the data lives: Microsoft Fabric, Databricks or Snowflake.",
+  },
+  {
+    key: "workspace",
+    label: "Sign in and workspace",
+    hint: "This connection's own sign-in",
+    detail: "Sign in for this connection only (Microsoft SSO is recommended), then pick the workspace.",
+  },
+  {
+    key: "warehouses",
+    label: "Data warehouse",
+    hint: "One warehouse, its schemas",
+    detail: "Pick one warehouse or catalog and the schemas Claude may read.",
+  },
+  {
+    key: "models",
+    label: "Semantic model",
+    hint: "Optional · Microsoft Fabric",
+    detail: "Add a Fabric semantic model so Claude can use your measures, or skip it.",
+  },
+  {
+    key: "instructions",
+    label: "Instructions",
+    hint: "Defaults or your own",
+    detail: "Keep IQ Connect's defaults or write your own. The read-only rules always apply.",
+  },
+  {
+    key: "connect",
+    label: "Connect to Claude",
+    hint: "This connection's MCP URL",
+    detail: "Copy the connection's own MCP URL and add it in Claude as a custom connector.",
+  },
 ] as const;
 
 export type SetupStep = (typeof SETUP_STEPS)[number]["key"];
+
+/**
+ * The whole setup as a flow chart, before anything is created ("Add a new connection").
+ * Wide containers: one row, left to right. Narrow: a column, top to bottom. The optional
+ * step has a dashed outline. The steps draw in one after the other (the page's one reveal).
+ */
+export function SetupFlow() {
+  return (
+    <motion.ol aria-label="Setup steps" variants={STAGGER} className="grid gap-0 @5xl:grid-cols-6">
+      {SETUP_STEPS.map((step, index) => {
+        const optional = step.key === "models";
+        const last = index === SETUP_STEPS.length - 1;
+        return (
+          <motion.li key={step.key} variants={RISE} className="flex gap-4 @5xl:flex-col @5xl:gap-4">
+            <div className="flex flex-col items-center self-stretch @5xl:flex-row @5xl:self-auto">
+              <span
+                className={cn(
+                  "grid size-11 shrink-0 place-items-center rounded-full font-display text-lg font-extrabold",
+                  index === 0 ? "bg-primary text-primary-foreground ring-4 ring-primary/15" : "border-2 bg-card text-ink",
+                  optional && "border-dashed",
+                )}
+              >
+                {index + 1}
+              </span>
+              {!last && <span aria-hidden className="min-h-6 w-px flex-1 bg-border @5xl:h-px @5xl:min-h-0 @5xl:w-auto @5xl:mx-2" />}
+            </div>
+            <div className={cn("pb-7 @5xl:pr-4 @5xl:pb-0", last && "pb-0")}>
+              <p className="flex flex-wrap items-center gap-2 text-sm font-extrabold text-ink">
+                {step.label}
+                {optional && <span className="rounded-md bg-lavender px-1.5 py-0.5 text-[0.6875rem] text-ink">Optional</span>}
+              </p>
+              <p className="mt-1 text-sm text-muted-foreground">{step.detail}</p>
+            </div>
+          </motion.li>
+        );
+      })}
+    </motion.ol>
+  );
+}
 
 /** The steps in the side rail (wide screens). */
 export function SetupSteps({ current }: { current: SetupStep }) {
@@ -575,7 +678,7 @@ export function SetupSteps({ current }: { current: SetupStep }) {
               )}
               <span
                 className={cn(
-                  "relative z-10 grid size-[1.65rem] shrink-0 place-items-center rounded-full text-[0.6875rem] font-bold",
+                  "relative z-10 grid size-[1.65rem] shrink-0 place-items-center rounded-full text-[0.6875rem] font-extrabold",
                   done && "bg-mint text-mint-ink",
                   now && "bg-primary text-primary-foreground ring-4 ring-primary/15",
                   !done && !now && "border bg-card text-muted-foreground",
@@ -584,7 +687,7 @@ export function SetupSteps({ current }: { current: SetupStep }) {
                 {done ? <Check className="size-3.5" strokeWidth={3} /> : index + 1}
               </span>
               <span className="pt-0.5">
-                <span className={cn("block text-sm font-semibold", now ? "text-ink" : done ? "text-ink/80" : "text-muted-foreground")}>{step.label}</span>
+                <span className={cn("block text-sm font-extrabold", now ? "text-ink" : done ? "text-ink/80" : "text-muted-foreground")}>{step.label}</span>
                 <span className="block text-xs text-muted-foreground">{step.hint}</span>
               </span>
             </li>
@@ -600,13 +703,13 @@ function SetupProgress({ current, className }: { current: SetupStep; className?:
   const at = SETUP_STEPS.findIndex((step) => step.key === current);
   return (
     <div className={cn("mb-7 rounded-2xl border bg-card px-4 py-3 shadow-soft", className)}>
-      <div className="mb-2 flex items-center justify-between gap-3 text-xs font-semibold">
+      <div className="mb-2 flex items-center justify-between gap-3 text-xs font-extrabold">
         <span className="text-ink">
-          Step {at + 1} of {SETUP_STEPS.length} · {SETUP_STEPS[at].label}
+          Step {at + 1} of {SETUP_STEPS.length}: {SETUP_STEPS[at].label}
         </span>
         <span className="text-muted-foreground">{at < SETUP_STEPS.length - 1 ? `Next: ${SETUP_STEPS[at + 1].label}` : "Last step"}</span>
       </div>
-      <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${SETUP_STEPS.length}, minmax(0, 1fr))` }} aria-hidden>
+      <div className="grid grid-cols-6 gap-1.5" aria-hidden>
         {SETUP_STEPS.map((step, index) => (
           <span key={step.key} className={cn("h-1.5 rounded-full", index < at ? "bg-mint-ink/70" : index === at ? "bg-primary" : "bg-muted")} />
         ))}
@@ -628,15 +731,15 @@ export function AccountCard({ platform, platformLabel, account }: { platform: st
         <div className="flex items-center gap-3">
           <Initials name={session.name} email={session.email} className="size-9" />
           <div className="min-w-0">
-            <div className="text-xs font-semibold text-muted-foreground">IQ Connect</div>
-            <div className="truncate text-sm font-semibold">{session.email}</div>
+            <div className="text-xs font-extrabold text-muted-foreground">IQ Connect</div>
+            <div className="truncate text-sm font-extrabold">{session.email}</div>
           </div>
         </div>
         <div className="flex items-center gap-3">
           <PlatformMark platform={platform} className="size-9 p-2" />
           <div className="min-w-0">
-            <div className="text-xs font-semibold text-muted-foreground">{platformLabel}</div>
-            <div className={cn("truncate text-sm font-semibold", !account && "text-muted-foreground")}>{account || "Not signed in yet"}</div>
+            <div className="text-xs font-extrabold text-muted-foreground">{platformLabel}</div>
+            <div className={cn("truncate text-sm font-extrabold", !account && "text-muted-foreground")}>{account || "Not signed in yet"}</div>
           </div>
         </div>
         {account && (
@@ -697,7 +800,7 @@ export function Notice({ error, tone = "danger", children }: { error?: ApiError 
   return (
     <div
       role={tone === "success" ? "status" : "alert"}
-      className={cn("mb-5 flex items-start gap-2.5 rounded-xl px-4 py-3 text-sm font-medium", tone === "success" ? "bg-mint text-mint-ink" : "bg-blush text-blush-ink")}
+      className={cn("mb-5 flex items-start gap-2.5 rounded-xl px-4 py-3 text-sm", tone === "success" ? "bg-mint text-mint-ink" : "bg-blush text-blush-ink")}
     >
       <Icon className="mt-0.5 size-4 shrink-0" />
       <span>{text}</span>
@@ -737,7 +840,7 @@ export function SignInPrompt({ error }: { error: ApiError }) {
     <div className="flex flex-col items-center gap-6 rounded-3xl border bg-card p-8 text-center shadow-soft sm:p-10">
       <PlatformMark platform={platform.key} className="size-16 p-3.5" />
       <div>
-        <h2 className="text-xl font-bold">Sign in to {platform.label}</h2>
+        <h2 className="font-display text-2xl font-extrabold">Sign in to {platform.label}</h2>
         <p className="mt-1 text-sm text-muted-foreground">{error.message || "Claude only sees what your own account can see."}</p>
       </div>
       <Button size="lg" className="w-full max-w-sm" onClick={() => go(url)}>
@@ -766,7 +869,7 @@ export function CopyUrl({ url, label = "URL" }: { url: string; label?: string })
   };
   return (
     <div className="flex min-w-0 items-center gap-2">
-      <code className="min-w-0 flex-1 truncate rounded-lg bg-card px-3 py-2 text-[0.8125rem] ring-1 ring-border" title={url}>
+      <code className="min-w-0 flex-1 truncate rounded-lg bg-card px-3 py-2 font-mono text-xs ring-1 ring-border" title={url}>
         {url}
       </code>
       <Button variant="outline" size="icon" onClick={copy} aria-label={`Copy ${label}`}>
@@ -804,7 +907,7 @@ export function SchemaChips({ schemas, max = 4 }: { schemas: string[]; max?: num
   return (
     <div className="flex flex-wrap gap-1.5">
       {shown.map((schema) => (
-        <span key={schema} className="rounded-md bg-card px-2 py-0.5 text-xs font-semibold text-ink/80 ring-1 ring-border">
+        <span key={schema} className="rounded-md bg-card px-2 py-0.5 font-mono text-[0.75rem] text-ink/80 ring-1 ring-border">
           {schema}
         </span>
       ))}

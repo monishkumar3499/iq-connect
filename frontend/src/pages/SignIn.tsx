@@ -70,7 +70,7 @@ export function SignInStep() {
       {found.loading && <Loading cards={2} />}
       {data && data.accounts.length > 0 && (
         <div className="mb-6 grid gap-3">
-          <h2 className="text-sm font-semibold text-muted-foreground">Already signed in</h2>
+          <h2 className="text-sm font-extrabold text-muted-foreground">Already signed in</h2>
           {data.accounts.map((account) => (
             <Link
               key={account.id}
@@ -79,7 +79,7 @@ export function SignInStep() {
             >
               <PlatformMark platform={platform} />
               <div className="min-w-0 flex-1">
-                <div className="truncate font-bold">{account.address || data.platform.label}</div>
+                <div className="truncate font-extrabold">{account.address || data.platform.label}</div>
                 <div className="truncate text-sm text-muted-foreground">
                   {account.methodLabel}
                   {account.username && ` · ${account.username}`}
@@ -90,7 +90,7 @@ export function SignInStep() {
               </span>
             </Link>
           ))}
-          <h2 className="mt-4 text-sm font-semibold text-muted-foreground">Or sign in again</h2>
+          <h2 className="mt-4 text-sm font-extrabold text-muted-foreground">Or sign in again</h2>
         </div>
       )}
       {data && (
@@ -106,7 +106,7 @@ export function SignInStep() {
                 >
                   <RadioGroupItem value={m.key} disabled={!m.available} className="mt-0.5" />
                   <span className="min-w-0">
-                    <span className="flex flex-wrap items-center gap-2 font-semibold">
+                    <span className="flex flex-wrap items-center gap-2 font-extrabold">
                       {m.label}
                       {m.recommended && (
                         <Badge variant="success">

@@ -170,6 +170,7 @@ Command-line helpers (run from the project folder):
 | `python -m backend.main check-config` | settings + reachability of every service, no secrets printed |
 | `python -m backend.main check-connections EMAIL [--with-query]` | that person's real connections through Claude's own call path |
 | `python -m backend.main microsoft-setup-code` | the code for entering the Microsoft app in the UI |
+| `python -m backend.main seed-connections [FILE] [--sign-in-again]` | local testing only (`APP_ENV=dev`): set up the local connection from `local-test.env` (`WAREHOUSE_PLATFORM` chooses the warehouse) and print the Claude Desktop entry; in compose `docker compose run --rm iq-seed` ([15.1](#151-user-local-testing-setup-all-three-platforms-in-claude-desktop-no-tunnel)) |
 | `python -m backend.main new-migration "..."` | after editing `shared/models.py` (scratch database only) |
 
 To talk to it from real Claude you need a public HTTPS address -- see
@@ -378,9 +379,15 @@ database.
   guided setup, the status page, instructions, My connections, Settings and the one-time server
   setup.
   Components are **shadcn/ui** (Radix primitives + Tailwind CSS v4) in
-  `frontend/src/components/ui/`; the JMAN Group look (JHub): deep indigo ink, white panels,
-  soft lavender / mint / blush tints, a teal accent, Plus Jakarta Sans (bundled, nothing loaded
-  from elsewhere), floating cards on the left of the landing page.
+  `frontend/src/components/ui/` (forms use shadcn's Field). The look (restyled 2026-12-03 to
+  the owner's frontend rules in `.claude/CLAUDE.md`): JMAN's deep indigo ink as the one
+  dominant colour with a sharp teal accent; mint / amber / blush only for status; type in
+  Geist, one minimal Swiss-style family for display and body (Geist Mono for URLs and
+  identifiers; owner's choice 2026-12-03: premium and minimal, not playful), at
+  weight extremes (400 / 800, 200 for large display); pages on layered ink/teal light over a
+  faint grid; the landing hero in deep ink with a perspective grid; one page-load reveal per
+  screen (Motion, honouring reduced motion). Fonts are bundled (`@fontsource`), nothing loaded
+  from elsewhere. Every colour is a variable in `frontend/src/index.css`.
 - **FastAPI serves it** from `frontend/dist` (`core/web/__init__.py`): every screen's address (for
   example `/app/setup/fabric?flow=...`) answers with `index.html`, so every sign-in redirect lands
   back on the right screen; `/assets/*` are the hashed build files (cached for good). The
@@ -469,7 +476,7 @@ Other sign-ins (PAT, OAuth apps, service principals) are entered per part.
 
 | Screen | Route | What happens |
 |---|---|---|
-| Create | `/connection/new` | `POST /api/iq-connections` -> the connection's page |
+| Create | `/connection/new` | the six steps as a flow chart (the semantic model marked optional); nothing is created until **Start setup**, which calls `POST /api/iq-connections` and opens the connection's page |
 | The connection's page | `/connection/<id>/setup` | the hub: name (rename), id, a card per part with its status (Connected, Expired, Needs sign-in, Failed, Connecting, Not set up), platform / workspace / warehouse or model, the account it runs as, schemas; **Set up**, **Reconnect** (that part's Sign in step), **Change**, *Notes, schemas, test* (the resource's dialog), **Remove** (model); instructions; **Finish setup** (only when the warehouse is connected and the model is connected or not set up); **Delete connection** |
 | Warehouse platform | `/connection/<id>/warehouse` | Fabric / Databricks / Snowflake, one card per row |
 | Sign in | `/connection/<id>/<part>/<platform>/auth` | the part's own sign-in ([5.5](#55-the-sign-in-step-each-persons-own-sign-in)) |
@@ -644,7 +651,7 @@ an unreadable login). A query still running is audited as `running`.
 
 ### 7.1 Demo platform -- removed (2026-11-12)
 The built-in sample sales database was a development aid; it was removed with the tests to
-keep the service production-only. Verify against a real platform instead ([15.11](#1511-real-verification-runbook-every-platform)).
+keep the service production-only. Verify against a real platform instead ([15.12](#1512-real-verification-runbook-every-platform)).
 
 ### 7.2 Microsoft Fabric -- built, offline only (`backend/platforms/fabric/`)
 - **Sign-in, way a) Microsoft SSO (default):** the person's Microsoft account (Entra
@@ -984,6 +991,7 @@ a sign-in where Claude would only say "Authorization failed". `.env.example` doc
 | Limits | `PLATFORM_THREADS` (16), `CALLS_PER_PERSON` (2), `BUSY_WAIT_SECONDS` (10), `QUERY_TIMEOUT_SECONDS` (60), `PLATFORM_LOGIN_TIMEOUT_SECONDS` (30), `FABRIC_CONNECTION_IDLE_SECONDS` (300), `FABRIC_CONNECTION_MAX_AGE_SECONDS` (2700), `DEFAULT_MAX_ROWS` (100), `MAX_ROWS_LIMIT` (2000), `MAX_RESULT_CHARS` (60000) |
 | Onboarding | `SETUP_CODE_REQUIRED` (unset = required except in `APP_ENV=dev`), `DEMO_PLATFORM` (unset = on in dev only), `CLAUDE_CONNECTORS_URL` (https only; where *Add to Claude* opens Claude's connector settings), `CLAUDE_CHAT_URL` (https only, default `https://claude.ai/new`; *Open Claude* on the last page) |
 | Web app | `FRONTEND_DIR` (the built React app; empty = `frontend/dist` in the project folder) |
+| Local testing only (`local-test.env` in the project folder, not `.env`) | `IQ_USER_EMAIL`, `WAREHOUSE_PLATFORM` (fabric / databricks / snowflake: which warehouse the connection uses), optional `CONNECTION_NAME`; per platform `<PLATFORM>_AUTH`, that method's fields (`_HOST`, `_TOKEN`, `_TENANT_ID`, `_CLIENT_ID`, `_CLIENT_SECRET`, `_ACCOUNT`, `_ENTRA_SCOPE`, `_ROLE`), `_WORKSPACE`, `_WAREHOUSE`, `_CATALOG` (`SNOWFLAKE_DATABASE`), `_SCHEMAS`; `FABRIC_SEMANTIC_MODEL` / `_WORKSPACE` for a semantic model. Read only by `seed-connections` (`docker compose run --rm iq-seed`) with `APP_ENV=dev`, never from the environment ([15.1](#151-user-local-testing-setup-all-three-platforms-in-claude-desktop-no-tunnel)); documented in `local-test.env.example` |
 
 All three platforms are always offered: each person brings their own workspace or account.
 The Microsoft SSO methods need the Microsoft app (`ENTRA_*` in `.env`, or entered in the UI,
@@ -1016,7 +1024,8 @@ backend/
                           check-connections)
     connection_manager/   connections, credentials (encrypted sign-ins), platform_accounts,
                           platform_sign_in (OAuth link routes), drivers (setup driver base),
-                          resources (claim, resolve + probe, save)
+                          resources (claim, resolve + probe, save), iq_connections,
+                          local_seed (seed-connections: local testing only)
     dynamic_registry/     registry (platform plugins), base (adapter interface), tools (the MCP
                           tools), pipeline (5 steps), render, analysis (data_map, profiling),
                           pools
@@ -1094,13 +1103,165 @@ What was run for the 2026-11-11 restructure and sign-in work, and what wasn't:
   changed; then it was updated for multi-tenant sign-in and the per-person sign-in methods and
   run again (see the status table, [1](#1-status-at-a-glance)), and deleted as requested.
 - **Nothing in that suite is a real-service test.** Real Microsoft, Fabric, Databricks and
-  Snowflake sign-ins are verified only by the runbook in [15.11](#1511-real-verification-runbook-every-platform).
+  Snowflake sign-ins are verified only by the runbook in [15.12](#1512-real-verification-runbook-every-platform).
 
 ## 15. Running locally with real Claude
 
-### 15.1 Why a tunnel is needed
-Claude.ai and Claude Desktop call connectors **from Anthropic's cloud**, not your PC, so
-`http://localhost:8000` is unreachable to them. A tunnel gives your local port a public
+### 15.1 User local testing setup: all three platforms in Claude Desktop, no tunnel
+The fastest way to test IQ Connect with real Claude and real data on your own PC:
+
+```
+Claude Desktop --stdio--> mcp-remote (npx, on your PC) --http--> http://localhost/<platform>/mcp/<id>
+                               |                                      (docker compose gateway)
+                               +-- opens your browser once for the IQ sign-in (Allow)
+```
+
+Claude Desktop's own **custom connectors** (Settings -> Connectors) connect from Anthropic's
+cloud and can't reach `localhost`. Instead, Desktop starts a small local bridge,
+[`mcp-remote`](https://github.com/punkpeye/mcp-remote), for each connection listed in
+`claude_desktop_config.json`. The bridge signs in through IQ Connect's normal OAuth (dynamic
+registration, PKCE, the connection URL as `resource`, a loopback callback) and passes MCP
+messages through. Verified on this PC on 2026-12-03 with `mcp-remote@0.16.6` against the
+compose stack: the bridge registered, sent the connection URL as the `resource`, got the
+sign-in callback, and `initialize`, `tools/list` and `list_connections` all answered. Claude
+Desktop itself and real platform queries through it have not been run yet.
+
+`mcp-remote` changed maintainers in 2026-08: version 0.3.0 onwards comes from punkpeye/glama,
+built by GitHub Actions. It is pinned to `0.16.6`. Bump it deliberately (`MCP_REMOTE` in
+`core/connection_manager/local_seed.py`) and never use `@latest` in a shared config.
+
+**Local and deployed, side by side.** Both use the same image and the same code; only the
+settings and how a connection is made differ:
+
+| | Local testing (this section) | Deployed (section 18) |
+|---|---|---|
+| Address | `PUBLIC_BASE_URL=http://localhost`, `APP_ENV=dev` | a public `https://` address, `APP_ENV=prod` (anything else is refused at start-up) |
+| Sign-in to IQ Connect | dev sign-in (any email) or Microsoft | Microsoft only (`SSO_PROVIDER=dev` is refused outside dev) |
+| Making a connection | `local-test.env` + `docker compose run --rm iq-seed` (refused outside dev), or the web app | the web app: Add a new connection |
+| Claude | Claude Desktop through the local `mcp-remote` bridge | claude.ai / Claude Desktop custom connector with the connection's MCP URL |
+| Started by `docker compose up` | gateway, fabric, databricks, snowflake, iq-init, db | the same; `iq-seed` (profile `local`) never starts on its own |
+
+**Needs:** Docker in WSL ([2.1](#21-docker-compose-the-whole-deployment-on-one-machine)),
+Node.js 18+ for `npx` (`node --version`), and Claude Desktop.
+
+**1. Server settings (`.env`).** Local testing needs `APP_ENV=dev`,
+`PUBLIC_BASE_URL=http://localhost` and `POSTGRES_PASSWORD`. Then add whatever the sign-in
+methods you want to test need. Every auth option, and where its values go:
+
+| Platform | Sign-in method (`<PLATFORM>_AUTH`) | From the file only? | Server `.env` needs | Values in `local-test.env` |
+|---|---|---|---|---|
+| Fabric | `service_principal` | yes | nothing | `FABRIC_TENANT_ID`, `FABRIC_CLIENT_ID`, `FABRIC_CLIENT_SECRET`, `FABRIC_WORKSPACE`, `FABRIC_WAREHOUSE`, `FABRIC_SCHEMAS` |
+| Fabric | `sso` (Microsoft) | browser once | `ENTRA_CLIENT_ID` / `ENTRA_CLIENT_SECRET` (or `/app/setup/microsoft`) | `FABRIC_WORKSPACE`, `FABRIC_WAREHOUSE`, `FABRIC_SCHEMAS` |
+| Fabric semantic model (any warehouse platform) | the Fabric block's `FABRIC_AUTH` | as above | as above | `FABRIC_SEMANTIC_MODEL`, `FABRIC_SEMANTIC_MODEL_WORKSPACE` (default `FABRIC_WORKSPACE`) |
+| Databricks | `pat` | yes | nothing | `DATABRICKS_HOST`, `DATABRICKS_TOKEN`, `DATABRICKS_WAREHOUSE`, `DATABRICKS_CATALOG`, `DATABRICKS_SCHEMAS` |
+| Databricks (Azure) | `sso` (Microsoft) | browser once | the Microsoft app, with the AzureDatabricks permission | `DATABRICKS_HOST` + the picks |
+| Databricks | `databricks_oauth` (U2M) | browser once | optional server app: `DATABRICKS_OAUTH_CLIENT_ID` / `_SECRET` | `DATABRICKS_HOST`, `DATABRICKS_CLIENT_ID`, `DATABRICKS_CLIENT_SECRET` (empty = server app) + the picks |
+| Snowflake | `snowflake_oauth` | browser once | optional server integration: `SNOWFLAKE_ACCOUNT` + `SNOWFLAKE_OAUTH_CLIENT_ID` / `_SECRET` | `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_CLIENT_ID`, `SNOWFLAKE_CLIENT_SECRET`, `SNOWFLAKE_ROLE`, `SNOWFLAKE_WAREHOUSE`, `SNOWFLAKE_DATABASE`, `SNOWFLAKE_SCHEMAS` |
+| Snowflake | `sso` (External OAuth) | browser once | the Microsoft app | `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_ENTRA_SCOPE` + the picks |
+
+No method uses a username and password, a Snowflake key pair, or a server-wide token (section
+8 and `.claude/CLAUDE.md`). "Browser once" methods need a redirect back to IQ Connect, so a
+file can't finish them; the setup command tells you where to sign in. The personal values
+(tokens, client secrets) go only in `local-test.env`, never in `.env`: the command warns if
+it finds `DATABRICKS_TOKEN` or a `*_CLIENT_SECRET` of a person in the server's environment.
+
+**2. Start the app** (WSL terminal, project folder; [2.1](#21-docker-compose-the-whole-deployment-on-one-machine)):
+```
+docker compose up --build -d
+```
+
+**3. Fill in `local-test.env`** (the one fixed place: the project folder, next to `.env`).
+Copy the template:
+```
+cp local-test.env.example local-test.env
+```
+Fill in every platform you have, then choose the warehouse with one line:
+```
+WAREHOUSE_PLATFORM=databricks      # or fabric, or snowflake
+```
+`IQ_USER_EMAIL` is the person who owns the connection: the email you type on the dev sign-in
+page. With `SSO_PROVIDER=entra`, sign in to the web app once first and use your Microsoft
+email. Semantic models always come from Fabric: set `FABRIC_SEMANTIC_MODEL` to add one to the
+connection, whatever `WAREHOUSE_PLATFORM` is. `local-test.env` is in `.gitignore` and
+`.dockerignore`. It holds real secrets (the owner's exception for local testing,
+2026-12-03), so keep it on your PC only and delete tokens you no longer need.
+
+**4. Set the connection up** (WSL terminal, project folder):
+```
+docker compose run --rm iq-seed
+```
+`iq-seed` mounts `./local-test.env` read-only and runs `seed-connections`. It stops with
+"bind source path does not exist" if the file is missing, and refuses to run unless
+`APP_ENV=dev`. It drives the same setup steps as *Add a new connection*: the sign-in (tokens
+and secrets are checked with the platform, then stored encrypted), workspace, warehouse,
+catalog, schemas, the optional semantic model, then Finish. One line per step: `ok`, `todo`
+(for example "needs a browser once: open http://localhost/connection/<id>/setup ... then run
+`docker compose run --rm iq-seed` again"), or `FAIL` with the platform's reason. At the end
+it prints the Claude Desktop entry.
+
+Each platform keeps its own connection ("Local Fabric", "Local Databricks", "Local
+Snowflake"; `CONNECTION_NAME` overrides), so switching `WAREHOUSE_PLATFORM` and running the
+command again reuses that platform's connection and URL. A working sign-in is kept; to
+replace it with the file's values:
+```
+docker compose run --rm iq-seed --sign-in-again
+```
+Without Docker: `.venv\Scripts\python.exe -m backend.main seed-connections local-test.env`.
+
+**5. Add it to Claude Desktop.** Claude menu -> **Settings -> Developer -> Edit Config** opens
+`claude_desktop_config.json`:
+
+| Claude Desktop install | Config file |
+|---|---|
+| Normal installer | `%APPDATA%\Claude\claude_desktop_config.json` |
+| Microsoft Store | `%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude\claude_desktop_config.json` |
+
+Put in the printed entry. It is always called `iq-connect-local`; only the URL changes with
+the platform:
+```json
+{
+  "mcpServers": {
+    "iq-connect-local": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote@0.16.6",
+               "http://localhost/databricks/mcp/<connection id>", "--allow-http"]
+    }
+  }
+}
+```
+If the file already has other servers, add `"iq-connect-local": {...}` inside the existing
+`mcpServers` (comma between entries). Quit Claude Desktop completely (tray icon -> Quit) and
+start it again. A browser tab opens IQ Connect's sign-in: sign in **as `IQ_USER_EMAIL`** and
+press **Allow**. The bridge keeps the sign-in in `%USERPROFILE%\.mcp-auth`, so this happens
+once per URL. Delete that folder to sign in again. After switching `WAREHOUSE_PLATFORM`,
+replace the URL in the entry with the newly printed one and restart Claude Desktop.
+
+**6. Test in a chat.** The connections appear under the tools (slider) icon. Ask, for each
+platform: "List my connections", "Map the data in <connection>", "Top 10 <things> by
+<measure>", one cross-platform question, and the refusals ("Delete ...", a table outside the
+connection's schemas). Watch the calls arrive with `docker logs -f iq-connect-databricks-1`
+(or `-fabric-1`, `-snowflake-1`).
+
+**Troubleshooting:**
+
+| Symptom | Fix |
+|---|---|
+| Desktop shows the server as failed | Settings -> Developer -> the server -> logs. `npx` not found: install Node.js and restart Desktop, or use `"command": "cmd", "args": ["/c", "npx", ...]` |
+| No browser tab opens | Run the same `npx -y mcp-remote@0.16.6 <url> --allow-http` in PowerShell: it prints the sign-in URL |
+| "connection not found" after Allow | You signed in as a different email than `IQ_USER_EMAIL` |
+| Tools answer "sign in again" / 403 invalid token | The platform sign-in expired: put a new token or secret in `local-test.env` and run `docker compose run --rm iq-seed --sign-in-again` |
+| "bind source path does not exist" | `local-test.env` isn't in the project folder: copy `local-test.env.example` to it |
+| Stack restarted with a different `PUBLIC_BASE_URL` | Connection URLs change with it: run `docker compose run --rm iq-seed` again and update the entry |
+
+### 15.2 Why a tunnel is needed (claude.ai)
+Claude.ai, and Claude Desktop's own custom connectors, call connectors **from Anthropic's
+cloud**, not your PC, so `localhost` is unreachable to them (the mcp-remote bridge in
+[15.1](#151-user-local-testing-setup-all-three-platforms-in-claude-desktop-no-tunnel) is the
+local alternative). **Cloudflare quick tunnels don't work for this any more:** on 2026-11-30
+Cloudflare's edge answered 403 to every request whose user agent was `Claude-User` (Claude's
+authenticated MCP calls), so Claude signed in and then reported "it then refused Claude's
+request". Use ngrok or Dev Tunnels. AWS WAF Bot Control can block Claude the same way
+(section 18). A tunnel gives your local port a public
 **HTTPS** address; `PUBLIC_BASE_URL` must be exactly that address (no trailing slash), because
 the OAuth discovery documents advertise it and Claude compares URLs character for character.
 
@@ -1113,12 +1274,16 @@ URIs and Claude's redirect all live on that host.
 
 | Tunnel | Account | Address stable? | Good for |
 |---|---|---|---|
-| Cloudflare quick tunnel (`cloudflared tunnel --url ...`) | none | no, changes every start | demo data, quick checks |
+| Cloudflare quick tunnel (`cloudflared tunnel --url ...`) | none | no, changes every start | **blocked for Claude since 2026-11 (403 to `Claude-User`)**; the web app only |
 | Microsoft Dev Tunnels (`devtunnel host iq-demo`) | Microsoft or GitHub login | yes | Fabric / Databricks (Entra redirect URIs) |
 | ngrok static domain | ngrok account | yes | same as dev tunnels |
 | Named Cloudflare tunnel | Cloudflare account + domain | yes | longer-running team demos |
 
-### 15.2 Quick start with a Cloudflare quick tunnel (verified on this PC, 2026-10-19)
+### 15.3 Quick start with a Cloudflare quick tunnel (verified on this PC, 2026-10-19)
+**Outdated:** Cloudflare now blocks Claude's calls (15.2), and the connector URL is each
+connection's own `/<platform>/mcp/<id>`, not `/mcp`. Kept for the tunnel mechanics; use
+ngrok or Dev Tunnels the same way.
+
 One-time (any window), after [section 2](#2-quick-start):
 ```powershell
 winget install --id Cloudflare.cloudflared -e
@@ -1153,7 +1318,7 @@ $u/mcp` without a token must answer 401 with `WWW-Authenticate: Bearer resource_
 chooser) -> the Sign in step -> tick a warehouse -> **Connect selected** -> green *Connected* -> **Next:
 instructions** -> type e.g. "Amounts are in USD. Answer briefly." -> **Save and connect to
 Claude**. In a new chat, enable
-IQ Connect in the tools menu and run the [demo script](#154-demo-script). Open the dashboard
+IQ Connect in the tools menu and run the [demo script](#155-demo-script). Open the dashboard
 (`https://<tunnel>/`) signed in with the **same email**.
 
 **Restarting later:**
@@ -1168,7 +1333,7 @@ IQ Connect in the tools menu and run the [demo script](#154-demo-script). Open t
 Because the quick-tunnel address changes on every start, use a stable tunnel once Microsoft
 sign-in is involved (Entra only returns to redirect URIs registered in advance).
 
-### 15.3 A stable tunnel: Microsoft Dev Tunnels
+### 15.4 A stable tunnel: Microsoft Dev Tunnels
 ```powershell
 winget install Microsoft.devtunnel
 ```
@@ -1202,7 +1367,7 @@ Everything else has defaults. Key files are created in `.local\` automatically i
 commit `.local\`. Browser checks: `/healthz`, `/readyz` (database + keys OK),
 `/.well-known/oauth-authorization-server` (issuer exactly your tunnel URL).
 
-### 15.4 Demo script
+### 15.5 Demo script
 (Written for the former demo data; ask the same kinds of questions of your own warehouse.)
 In a new Claude chat with the connector turned on:
 
@@ -1223,16 +1388,17 @@ name + notes or change schemas (ask Claude again -- the change applies immediate
 the refused DELETE and the `setup_resource` rows, **Claude's access -> Disconnect** (Claude must
 sign in again).
 
-### 15.5 Claude Code against localhost (no tunnel) -- untested
+### 15.6 Claude Code against localhost (no tunnel) -- untested
 Claude Code runs on your PC, so it can reach localhost directly, and the server accepts loopback
-redirects. With `PUBLIC_BASE_URL=http://localhost:8000`:
+redirects. With the compose stack (`PUBLIC_BASE_URL=http://localhost`), use a connection's
+own MCP URL from My connections:
 ```powershell
-claude mcp add --transport http iq-local http://localhost:8000/mcp
+claude mcp add --transport http iq-local http://localhost/databricks/mcp/<connection id>
 ```
 then `/mcp` inside Claude Code to authenticate. It does not prove the claude.ai path, so still
 run the tunnel test before a demo.
 
-### 15.6 Tier 3 -- Microsoft sign-in + Fabric -- never run for real
+### 15.7 Tier 3 -- Microsoft sign-in + Fabric -- never run for real
 1. **Entra app registration** (Azure portal -> Microsoft Entra ID -> App registrations -> New):
    **Accounts in any organizational directory** (multi-tenant); redirect URIs of type **Web**
    for the **exact** address in use -- for local Docker `http://localhost/auth/callback/entra`
@@ -1253,8 +1419,8 @@ run the tunnel test before a demo.
 4. Browser -> `/setup` -> **Sign in with Microsoft** -> *Add a new connection* -> Microsoft Fabric
    -> Sign in step (Microsoft SSO, or Service principal) -> workspace -> warehouses + models ->
    review -> instructions -> Save. Then **Test** in My connections, or
-   `check-connections <you>` ([15.11](#1511-real-verification-runbook-every-platform)).
-5. In Claude (needs the public address, [15.2](#152-quick-start-with-a-cloudflare-quick-tunnel-verified-on-this-pc-2026-10-19)):
+   `check-connections <you>` ([15.12](#1512-real-verification-runbook-every-platform)).
+5. In Claude (needs the public address, [15.3](#153-quick-start-with-a-cloudflare-quick-tunnel-verified-on-this-pc-2026-10-19)):
    "List my connections"; "Map the <name> warehouse"; "Top 10 customers by revenue last quarter";
    "Show the measures in the semantic model"; "Query <another warehouse>.dbo.x" (refused);
    "Update / drop ..." (refused).
@@ -1262,7 +1428,7 @@ run the tunnel test before a demo.
    missing), `AADSTS50194` (app is single-tenant), ODBC `Login failed` (no warehouse access),
    Power BI 403 (Build permission / tenant setting).
 
-### 15.7 Tier 4 -- Databricks and Snowflake -- never run for real
+### 15.8 Tier 4 -- Databricks and Snowflake -- never run for real
 - **Azure Databricks with Microsoft SSO:** the AzureDatabricks permission above; your user needs
   workspace access, **CAN USE** on a SQL warehouse and `USE CATALOG` / `USE SCHEMA` / `SELECT`.
   Add a new connection -> Databricks -> Microsoft SSO -> your workspace URL
@@ -1278,12 +1444,12 @@ run the tunnel test before a demo.
 - In Claude: map, profile, query, and the refusals: other catalog, `read_files(...)`,
   `LATERAL VIEW explode`, writes.
 
-### 15.8 Tier 5 -- several platforms in one chat
+### 15.9 Tier 5 -- several platforms in one chat
 Create Fabric + Databricks (+ Snowflake) connections, then ask *"Compare revenue in the
 Databricks sales table with the Fabric Sales warehouse"*. Claude calls tools with different `connection=` names in the same
 conversation; each runs with its own sign-in and scope.
 
-### 15.9 Troubleshooting
+### 15.10 Troubleshooting
 | Symptom | Cause / fix |
 |---|---|
 | Server won't start, `PUBLIC_BASE_URL ...` | Not an http(s) URL, or has a query string; outside `APP_ENV=dev` it must be https and not localhost |
@@ -1297,8 +1463,8 @@ conversation; each runs with its own sign-in and scope.
 | Connector worked yesterday, not today | Quick-tunnel address changed after a restart |
 | A setup resource shows Failed | Read its reason on the Connection status page; fix it (sign in again, permissions, start the warehouse) and press Retry -- other resources are unaffected |
 
-### 15.10 Onboarding smoke test (the 2026-10-27 flow) -- never run for real
-Do it inside real Claude, after 15.2 (tunnel) and, per platform, 15.6 (Fabric) or 15.7 (Azure
+### 15.11 Onboarding smoke test (the 2026-10-27 flow) -- never run for real
+Do it inside real Claude, after 15.3 (tunnel) and, per platform, 15.7 (Fabric) or 15.8 (Azure
 Databricks). Passing the automated tests does **not** count as this; write the date and result
 in [section 1](#1-status-at-a-glance) only after a real run.
 1. Claude -> connector -> **Connect**. Expect the welcome page and **Connect your data to Claude
@@ -1318,7 +1484,7 @@ in [section 1](#1-status-at-a-glance) only after a real run.
    schemas -> green. In Claude: one query; check it ran as you, in `SNOWFLAKE_ROLE`
    (`select * from table(information_schema.query_history())` in Snowflake).
 
-### 15.11 Real verification runbook (every platform)
+### 15.12 Real verification runbook (every platform)
 
 This is the only way a platform counts as verified. Write the date and result in
 [section 1](#1-status-at-a-glance) afterwards.
@@ -1341,7 +1507,7 @@ This is the only way a platform counts as verified. Write the date and result in
 6. **Claude end to end:** expose the service on a public https address (a tunnel, or AWS), set
    `PUBLIC_BASE_URL` to it, add the redirect URIs for that address, add each connection's own MCP URL
    (My connections) as a custom connector in Claude
-   and run the demo questions of [15.6](#156-tier-3----microsoft-sign-in--fabric----never-run-for-real)
+   and run the demo questions of [15.7](#157-tier-3----microsoft-sign-in--fabric----never-run-for-real)
    against each connection.
 
 ## 16. Claude connector rules learned the hard way
@@ -1525,6 +1691,18 @@ Correctness and security gaps:
   The new screens have not been looked at in a browser yet; real platform sign-ins through
   them, and real Claude on a connection URL, have not run. A Databricks OAuth or Snowflake
   OAuth sign-in is entered per connection part (Microsoft sign-ins are copied in).
+- **Databricks: an expired or revoked token stays "active"** (found 2026-12-03). Databricks
+  answers a dead PAT with **403** "Invalid access token". `platforms/databricks/client.py`
+  turns that into an ordinary `AdapterError`, not `CredentialExpired`, so the connection
+  still shows green and Claude gets a 403 message instead of "sign in again". The
+  "sandbox-sql - customer_cube" PAT on this PC is in that state: enter a new token.
+- Local testing (15.1): `seed-connections` and the `mcp-remote` bridge were verified against
+  the compose stack only. 2026-12-03, `WAREHOUSE_PLATFORM` format, with fake values: each
+  platform reached its real check (Fabric: Microsoft rejected the tenant; Databricks: workspace
+  unreachable; Snowflake: browser needed), a bad platform name and a missing file are refused,
+  `iq-seed` doesn't start with `up`, and the command refuses with `APP_ENV=prod`. Earlier: the
+  bridge's sign-in, `initialize`, `tools/list` and `list_connections`. Not run: a full seed
+  with real credentials, Claude Desktop itself, and real queries on Fabric and Snowflake.
 - The Microsoft app in the UI ([5.4](#54-entering-the-microsoft-app-in-the-ui)): one per
   server. Without a tenant ID it is proven only at the first sign-in (in development anyone may
   enter it before then). The Microsoft check proves tenant + app + secret, not redirect URIs or

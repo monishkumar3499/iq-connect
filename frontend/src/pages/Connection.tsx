@@ -1,7 +1,8 @@
 /**
  * One connection (what "Add a new connection" creates), at /connection/<id>/...:
  *
- *   /connection/new           creates an empty connection with its own id, then its page
+ *   /connection/new           the setup as a flow chart; "Start setup" creates the connection
+ *                             (its own id), then opens its page
  *   /connection/<id>/setup    its page: warehouse and semantic model, each with its own
  *                             status, sign-in and Reconnect; instructions; finish; delete
  *   /connection/<id>/instructions   system prompt, tool instructions, guardrails
@@ -12,7 +13,7 @@
  * Connect page, where the person only presses Allow -- no platform sign-in again.
  */
 import { Activity, ArrowRight, Check, CircleAlert, Copy, Database, ExternalLink, Pencil, Plug, RotateCw, ScrollText, Shapes, ShieldCheck, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 
 import {
@@ -26,16 +27,18 @@ import {
   PartStatusBadge,
   PlatformMark,
   SchemaChips,
+  SetupFlow,
   SetupSteps,
   SignedInAs,
   useToast,
 } from "@/components/layout";
+import { ConfirmDelete } from "@/components/confirm-delete";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { api, ApiError, useAction, useApi, type ConnectionPart, type IqConnectionDetail, type PartKind } from "@/lib/api";
+import { api, useAction, useApi, type ConnectionPart, type IqConnectionDetail, type PartKind } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { EditConnection } from "@/pages/Connections";
 
@@ -53,22 +56,42 @@ export async function connectToClaude(url: string, connectorsUrl: string) {
 
 // --- /connection/new ----------------------------------------------------------------------
 
+/**
+ * The whole setup as a flow chart. Nothing is created until the person presses
+ * "Start setup": only then does the connection get its id and its own page.
+ */
 export function NewConnection() {
   const navigate = useNavigate();
-  const [error, setError] = useState<ApiError | null>(null);
-  const started = useRef(false);
-  useEffect(() => {
-    // Once, even when React runs effects twice in development.
-    if (started.current) return;
-    started.current = true;
-    api
-      .post<{ id: string }>("/api/iq-connections")
-      .then((made) => navigate(`/connection/${made.id}/setup`, { replace: true }))
-      .catch((failed: ApiError) => setError(failed));
-  }, [navigate]);
+  const action = useAction();
+  const start = async () => {
+    const made = await action.run(() => api.post<{ id: string }>("/api/iq-connections"));
+    if (made) navigate(`/connection/${made.id}/setup`);
+  };
   return (
-    <Page icon={<Plug />} eyebrow="Add a new connection" title="Creating your connection…">
-      {error ? <Notice error={error} /> : <Loading cards={2} />}
+    <Page
+      back={{ to: "/app", label: "My connections" }}
+      icon={<Plug />}
+      eyebrow="Add a new connection"
+      title="How a connection is set up"
+      hook="Six steps, one connection: one warehouse, an optional semantic model, its own instructions and its own MCP URL for Claude."
+    >
+      <div className="flex flex-col gap-5">
+        <Notice error={action.error} />
+        <section className="rounded-2xl border bg-card p-6 shadow-soft sm:p-8">
+          <SetupFlow />
+        </section>
+        <div className="flex flex-wrap items-center gap-3 rounded-2xl border bg-card p-5 shadow-soft">
+          <p className="mr-auto max-w-xl text-sm text-muted-foreground">
+            Nothing is created until you start. If you stop halfway, the connection waits in My connections under Continue setup.
+          </p>
+          <Button asChild variant="ghost">
+            <Link to="/app">Cancel</Link>
+          </Button>
+          <Button size="lg" disabled={action.busy} onClick={start}>
+            Start setup <ArrowRight />
+          </Button>
+        </div>
+      </div>
     </Page>
   );
 }
@@ -189,22 +212,13 @@ export function ConnectionPage() {
           </Panel>
           <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-destructive/20 bg-card p-4">
             <span className="mr-auto text-sm text-muted-foreground">Deleting removes this connection, its sign-ins and Claude's access to its URL.</span>
-            {confirmDelete ? (
-              <>
-                <span className="text-sm font-semibold text-destructive">Delete for good?</span>
-                <Button size="sm" variant="destructive" disabled={action.busy} onClick={remove}>
-                  Yes, delete
-                </Button>
-                <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(false)}>
-                  Keep it
-                </Button>
-              </>
-            ) : (
-              <Button size="sm" variant="ghost" className="text-destructive hover:bg-blush hover:text-destructive" onClick={() => setConfirmDelete(true)}>
-                <Trash2 /> Delete connection
-              </Button>
-            )}
+            <Button size="sm" variant="ghost" className="text-destructive hover:bg-blush hover:text-destructive" onClick={() => setConfirmDelete(true)}>
+              <Trash2 /> Delete connection
+            </Button>
           </div>
+          <ConfirmDelete open={confirmDelete} onOpenChange={setConfirmDelete} title={`Delete “${data.name}”?`} onConfirm={remove}>
+            This removes the connection, its warehouse and semantic model sign-ins, and Claude's access to its MCP URL. It can't be undone.
+          </ConfirmDelete>
         </div>
       )}
       {resource && editing && (
@@ -249,7 +263,7 @@ function ConnectionName({ id, name, onSaved }: { id: string; name: string; onSav
   };
   return (
     <span className="flex flex-wrap items-center gap-2 text-base font-normal">
-      <Input value={value} maxLength={100} onChange={(event) => setValue(event.target.value)} className="h-10 w-72 text-lg font-bold" aria-label="Connection name" autoFocus />
+      <Input value={value} maxLength={100} onChange={(event) => setValue(event.target.value)} className="h-10 w-72 text-lg font-extrabold" aria-label="Connection name" autoFocus />
       <Button size="sm" disabled={action.busy || !value.trim()} onClick={save}>
         Save
       </Button>
@@ -303,7 +317,7 @@ function PartCard({
         )}
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-bold">{text.title}</h2>
+            <h2 className="text-base font-extrabold">{text.title}</h2>
             <PartStatusBadge status={part.status} />
           </div>
           <p className="text-xs text-muted-foreground">{text.hint}</p>
@@ -372,8 +386,8 @@ function PartCard({
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="min-w-0">
-      <dt className="text-xs font-semibold text-muted-foreground">{label}</dt>
-      <dd className="truncate font-semibold">{children}</dd>
+      <dt className="text-xs font-extrabold text-muted-foreground">{label}</dt>
+      <dd className="truncate font-extrabold">{children}</dd>
     </div>
   );
 }
@@ -431,7 +445,7 @@ function InstructionsForm({ id, data }: { id: string; data: IqConnectionDetail }
       <label className="flex cursor-pointer items-start gap-3 rounded-2xl border bg-card p-5 shadow-soft">
         <Checkbox checked={useDefaults} onCheckedChange={(on) => setUseDefaults(on === true)} className="mt-0.5" />
         <span>
-          <span className="block font-semibold">Use default instructions and guardrails</span>
+          <span className="block font-extrabold">Use default instructions and guardrails</span>
           <span className="block text-sm text-muted-foreground">
             IQ Connect's defaults, shown below. Untick to customise them for this connection; you can switch back any time.
           </span>
@@ -442,7 +456,7 @@ function InstructionsForm({ id, data }: { id: string; data: IqConnectionDetail }
           <div key={field.key} className="flex flex-col gap-2 rounded-2xl border bg-card p-5 shadow-soft">
             <div className="flex items-center justify-between gap-2">
               <Label htmlFor={`instr-${field.key}`}>{field.label}</Label>
-              {useDefaults && <span className="rounded-md bg-lavender px-2 py-0.5 text-[0.6875rem] font-semibold text-ink">IQ Connect default</span>}
+              {useDefaults && <span className="rounded-md bg-lavender px-2 py-0.5 text-[0.6875rem] font-extrabold text-ink">IQ Connect default</span>}
             </div>
             <p className="text-xs text-muted-foreground">{field.hint}</p>
             <Textarea
@@ -460,7 +474,7 @@ function InstructionsForm({ id, data }: { id: string; data: IqConnectionDetail }
         ))}
       </div>
       <div className="rounded-2xl border border-mint-ink/30 bg-mint/50 p-5">
-        <div className="mb-2 flex items-center gap-2 text-sm font-bold text-mint-ink">
+        <div className="mb-2 flex items-center gap-2 text-sm font-extrabold text-mint-ink">
           <ShieldCheck className="size-4" /> Mandatory rules (always applied, can't be changed)
         </div>
         <p className="font-mono text-xs leading-relaxed whitespace-pre-line text-ink/80">{given.defaults.mandatory}</p>

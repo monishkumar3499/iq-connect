@@ -234,6 +234,8 @@ def _announce_microsoft_setup(settings: Settings, microsoft: MicrosoftApps, code
 #                                                           Fabric, Databricks, Snowflake answer
 #     python -m backend.main check-connections EMAIL          that person's real connections,
 #                                                           through Claude's own call path
+#     python -m backend.main seed-connections FILE            local testing (APP_ENV=dev): set up
+#                                                           the local connection (README 15.1)
 
 def serve() -> None:
     settings = get_settings()
@@ -308,6 +310,11 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("email")
     check.add_argument("--with-query", action="store_true",
                        help="also run SELECT 1 (may resume a suspended warehouse)")
+    seed = commands.add_parser("seed-connections",
+                               help="local testing only: the local connection")
+    seed.add_argument("file", nargs="?", default="local-test.env")
+    seed.add_argument("--sign-in-again", action="store_true",
+                      help="replace working sign-ins with the file's values")
     commands.add_parser("microsoft-setup-code",
                         help="print the code for entering the Microsoft app in the setup UI")
     args = parser.parse_args(argv)
@@ -328,6 +335,10 @@ def main(argv: list[str] | None = None) -> int:
         from backend.core.configuration.checks import check_connections
 
         return check_connections(get_settings(), args.email, args.with_query)
+    if args.command == "seed-connections":
+        from backend.core.connection_manager.local_seed import run
+
+        return run(create_app(get_settings()).state, args.file, args.sign_in_again)
     serve()
     return 0
 

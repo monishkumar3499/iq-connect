@@ -97,7 +97,7 @@ export function SettingsPage() {
               setSearch(next, { replace: true });
             }}
             className={cn(
-              "flex flex-1 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition",
+              "flex flex-1 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-extrabold transition",
               tab === key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-ink",
             )}
           >
@@ -127,8 +127,8 @@ export function SettingsPage() {
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-col gap-1 rounded-xl bg-muted/70 px-4 py-3">
-      <dt className="text-xs font-semibold text-muted-foreground">{label}</dt>
-      <dd className="min-w-0 truncate text-sm font-semibold">{children}</dd>
+      <dt className="text-xs font-extrabold text-muted-foreground">{label}</dt>
+      <dd className="min-w-0 truncate text-sm font-extrabold">{children}</dd>
     </div>
   );
 }
@@ -158,7 +158,7 @@ function ProfileTab({ me, data }: { me: Account; data: Dashboard }) {
         <div className="flex flex-wrap items-center gap-5 bg-linear-to-r from-lavender via-mint to-blush px-6 py-6">
           <Initials name={me.name} email={me.email} className="size-20 shrink-0 border-4 border-card text-2xl" />
           <div className="mr-auto min-w-0">
-            <h2 className="truncate text-2xl font-extrabold tracking-tight text-ink">{me.name || me.email}</h2>
+            <h2 className="truncate font-display text-[2rem] leading-tight font-extrabold tracking-tight text-ink">{me.name || me.email}</h2>
             <p className="truncate text-ink/70">{me.email}</p>
           </div>
           {me.isAdmin && (
@@ -180,7 +180,7 @@ function ProfileTab({ me, data }: { me: Account; data: Dashboard }) {
       </section>
 
       <section>
-        <h2 className="mb-3 text-sm font-bold text-ink">Last 7 days</h2>
+        <h2 className="mb-3 text-sm font-extrabold text-ink">Last 7 days</h2>
         <div className="grid grid-cols-2 gap-4 @3xl:grid-cols-4">
           <StatTile icon={<CheckCircle2 />} label="Answered" value={data.stats.answered} tone="mint" />
           <StatTile icon={<ShieldAlert />} label="Refused (not read-only)" value={data.stats.refused} tone={data.stats.refused ? "amber" : "default"} />
@@ -207,7 +207,7 @@ function DangerZone({ email }: { email: string }) {
     <section className="grid gap-4 @3xl:grid-cols-2">
       <div className="flex h-full items-center justify-between gap-4 rounded-2xl border bg-card p-5 shadow-soft">
         <div>
-          <div className="flex items-center gap-2 text-sm font-bold">
+          <div className="flex items-center gap-2 text-sm font-extrabold">
             <Fingerprint className="size-4 text-mint-ink" /> Sign out
           </div>
           <p className="mt-1 text-sm text-muted-foreground">Your connections stay as they are.</p>
@@ -222,7 +222,7 @@ function DangerZone({ email }: { email: string }) {
       </div>
       <div className="flex h-full items-center justify-between gap-4 rounded-2xl border border-destructive/30 bg-card p-5 shadow-soft">
         <div>
-          <div className="flex items-center gap-2 text-sm font-bold text-destructive">
+          <div className="flex items-center gap-2 text-sm font-extrabold text-destructive">
             <TriangleAlert className="size-4" /> Delete account
           </div>
           <p className="mt-1 text-sm text-muted-foreground">Removes your profile and every connection.</p>
@@ -296,8 +296,8 @@ function AccessTab({ me, data, onChanged }: { me: Account; data: Dashboard; onCh
               <div key={`${login.provider}-${login.account}`} className="flex h-full items-center gap-3 rounded-2xl border p-4">
                 <PlatformMark platform={PROVIDER_MARKS[login.provider] ?? "demo"} className="size-11 p-2.5" />
                 <div className="min-w-0 flex-1">
-                  <div className="text-xs font-semibold text-muted-foreground">{login.label}</div>
-                  <div className="truncate text-sm font-bold">{login.account || "Account name not available"}</div>
+                  <div className="text-xs font-extrabold text-muted-foreground">{login.label}</div>
+                  <div className="truncate text-sm font-extrabold">{login.account || "Account name not available"}</div>
                   <div className="text-xs text-muted-foreground">
                     Used by {login.connections} connection{login.connections === 1 ? "" : "s"} · since {formatDate(login.since)}
                   </div>
@@ -320,7 +320,7 @@ function AccessTab({ me, data, onChanged }: { me: Account; data: Dashboard; onCh
             {data.apps.map((app) => (
               <div key={app.clientId} className="flex items-center justify-between gap-3 rounded-xl border px-4 py-3">
                 <div>
-                  <div className="font-semibold">{app.name}</div>
+                  <div className="font-extrabold">{app.name}</div>
                   {app.since && <div className="text-xs text-muted-foreground">connected {timeAgo(app.since)}</div>}
                 </div>
                 <Button size="sm" variant="ghost" disabled={action.busy} onClick={() => disconnect(app.clientId)}>
@@ -330,7 +330,7 @@ function AccessTab({ me, data, onChanged }: { me: Account; data: Dashboard; onCh
             ))}
             <p className="text-sm text-muted-foreground">
               Each connection has its own MCP URL for Claude: copy it from{" "}
-              <Link to="/app" className="font-semibold text-ink hover:underline">
+              <Link to="/app" className="font-extrabold text-ink hover:underline">
                 My connections
               </Link>
               .
@@ -395,7 +395,7 @@ function InstructionsTab({ text, max, onSaved }: { text: string; max: number; on
         <ul className="grid gap-2.5">
           {INCLUDE.map(([title, line]) => (
             <li key={title} className="rounded-xl bg-muted/70 px-3.5 py-2.5">
-              <div className="text-sm font-semibold">{title}</div>
+              <div className="text-sm font-extrabold">{title}</div>
               <div className="text-xs text-muted-foreground">{line}</div>
             </li>
           ))}
@@ -424,7 +424,7 @@ function ActivityLog({ activity }: { activity: Dashboard["activity"] }) {
           <thead className="bg-muted/60 text-xs text-muted-foreground">
             <tr>
               {["When", "Tool", "Connection", "Result", "Rows", "Time", "Statement"].map((h) => (
-                <th key={h} className="px-5 py-2.5 font-semibold">
+                <th key={h} className="px-5 py-2.5 font-extrabold">
                   {h}
                 </th>
               ))}
@@ -434,7 +434,7 @@ function ActivityLog({ activity }: { activity: Dashboard["activity"] }) {
             {activity.map((row, index) => (
               <tr key={index} className="border-t align-middle transition hover:bg-muted/40">
                 <td className="px-5 py-3 whitespace-nowrap text-muted-foreground">{timeAgo(row.at)}</td>
-                <td className="px-5 py-3 font-semibold whitespace-nowrap">{row.tool}</td>
+                <td className="px-5 py-3 font-extrabold whitespace-nowrap">{row.tool}</td>
                 <td className="px-5 py-3">{row.connection || "—"}</td>
                 <td className="px-5 py-3">
                   <Badge variant={tone[row.outcome as keyof typeof tone] ?? "default"}>{row.outcome}</Badge>

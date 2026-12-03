@@ -29,9 +29,9 @@ function greeting() {
 }
 
 const PLATFORM_CHIPS = [
-  { key: "fabric", label: "Fabric", tone: "bg-mint text-mint-ink ring-[#9be3d5]" },
-  { key: "databricks", label: "Databricks", tone: "bg-blush text-blush-ink ring-[#f6bfd2]" },
-  { key: "snowflake", label: "Snowflake", tone: "bg-lavender text-ink ring-[#d9d4f5]" },
+  { key: "fabric", label: "Fabric" },
+  { key: "databricks", label: "Databricks" },
+  { key: "snowflake", label: "Snowflake" },
 ];
 
 /** Signed out: sign in with Microsoft, then the app (or Claude's request) continues. */
@@ -41,15 +41,15 @@ function Welcome() {
   return (
     <div className="flex flex-col gap-8 text-center">
       <div>
-        <p className="text-base text-muted-foreground">{greeting()}</p>
-        <h1 className="mt-2 text-[1.85rem] font-extrabold tracking-tight text-ink sm:text-[2.25rem]">
+        <p className="font-display text-xl font-extralight text-muted-foreground">{greeting()}</p>
+        <h1 className="mt-1 font-display text-[2.5rem] leading-[1.05] font-extrabold tracking-tight text-ink sm:text-[2.9rem]">
           Welcome to IQ Connect
         </h1>
         <p className="mt-3 text-sm text-muted-foreground">Securely connect Claude to your company data.</p>
       </div>
       <div className="flex flex-wrap justify-center gap-2.5">
         {PLATFORM_CHIPS.map((chip) => (
-          <span key={chip.key} className={`flex items-center gap-2 rounded-2xl px-3 py-1.5 text-[0.8125rem] font-semibold ring-1 ${chip.tone}`}>
+          <span key={chip.key} className="flex items-center gap-2 rounded-2xl bg-card px-3 py-1.5 text-[0.8125rem] text-ink ring-1 ring-border">
             <PlatformMark platform={chip.key} className="size-5 bg-transparent p-0.5" />
             {chip.label}
           </span>
@@ -126,7 +126,7 @@ export function Connect() {
       {found?.connection && !found.connection.complete && (
         <Notice>
           “{found.connection.name}” isn't finished yet.{" "}
-          <Link to={`/connection/${found.connection.id}/setup`} className="font-semibold underline">
+          <Link to={`/connection/${found.connection.id}/setup`} className="font-extrabold underline">
             Finish its setup
           </Link>
           , then press Connect in {found.app} again.
@@ -152,7 +152,7 @@ export function Connect() {
                   <li key={c.name} className="flex h-full items-center gap-3 rounded-xl border bg-card px-4 py-3">
                     <PlatformMark platform={c.platform} className="size-9 p-2" />
                     <div className="min-w-0">
-                      <div className="truncate font-semibold">{c.name}</div>
+                      <div className="truncate font-extrabold">{c.name}</div>
                       <SignedInAs account={accounts[c.name] ?? ""} />
                     </div>
                   </li>
@@ -164,7 +164,7 @@ export function Connect() {
             <div className="flex flex-col gap-5">
               <ShieldCheck className="size-12 rounded-2xl bg-mint p-2.5 text-mint-ink" />
               <div>
-                <h2 className="text-lg font-bold">{found.app} will act as you</h2>
+                <h2 className="text-lg font-extrabold">{found.app} will act as you</h2>
                 <p className="mt-1 text-sm text-muted-foreground">
                   Signed in to IQ Connect as <strong className="text-ink">{found.email}</strong>. Nothing is ever written to your data.
                 </p>
@@ -178,7 +178,7 @@ export function Connect() {
                 </Button>
               </div>
               {found.connections.length > 0 && !found.connection && (
-                <Link to="/connection/new" className="text-sm font-semibold text-ink hover:underline">
+                <Link to="/connection/new" className="text-sm font-extrabold text-ink hover:underline">
                   + Add a new connection first
                 </Link>
               )}
@@ -201,7 +201,7 @@ export function ErrorPage() {
     <SplitPage>
       {message && (
         <div className="flex flex-col gap-5 text-center">
-          <h1 className="text-[1.65rem] font-extrabold tracking-tight text-ink">{message.title ?? "Something went wrong"}</h1>
+          <h1 className="font-display text-[2.25rem] leading-tight font-extrabold tracking-tight text-ink">{message.title ?? "Something went wrong"}</h1>
           <p className="text-muted-foreground">{message.text ?? "Go back to Claude and press Connect again."}</p>
           <Button asChild variant="outline">
             <Link to="/setup">Start again</Link>
@@ -219,7 +219,7 @@ export function DevSignIn() {
     <SplitPage>
       <form method="post" action="/auth/dev-login" className="flex flex-col gap-5">
         <div className="text-center">
-          <h1 className="text-[1.65rem] font-extrabold tracking-tight text-ink">Development sign-in</h1>
+          <h1 className="font-display text-[2.25rem] leading-tight font-extrabold tracking-tight text-ink">Development sign-in</h1>
           <p className="mt-2 text-sm text-muted-foreground">Stands in for Microsoft sign-in while APP_ENV=dev.</p>
         </div>
         <input type="hidden" name="nonce" value={nonce} />

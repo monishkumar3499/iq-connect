@@ -104,6 +104,28 @@ deploy/gateway/           nginx.conf: the central endpoint's routing (mirrors th
 Adding a platform = adding a folder under `backend/platforms/` with a `PLATFORM` plugin.
 Core code must not import a specific platform (the CLI checks are the one exception).
 
+## Frontend aesthetics (owner's rules, 2026-12-03)
+
+Avoid generic AI aesthetics; make creative, distinctive choices (see also the project skill
+`.claude/skills/frontend-design`). The app is Vite + React + Tailwind v4 + shadcn/ui
+(`frontend/`), not Next.js: "globals.css" means `frontend/src/index.css`.
+
+- **Typography:** never Inter, Roboto, Open Sans, Lato, Arial or system fonts. Premium and
+  minimal, never playful or quirky (owner, 2026-12-03: Fraunces/Bricolage were rejected as
+  "funky"). Body and display: Geist (display = Geist set large and tight). Mono: Geist Mono
+  (self-hosted `@fontsource-variable` packages). Weight extremes (200 vs 800, not 400 vs 600). Size
+  jumps of 3x+ for display/hero type; app screens keep the 14px base and compact scale the
+  owner asked for (2026-11-16).
+- **Colour and theme:** one dominant colour with one sharp accent. Every colour is a CSS
+  variable in `frontend/src/index.css`. No purple-to-blue gradients on white.
+- **Backgrounds:** layered CSS gradients or geometric patterns rather than flat fills; hero /
+  entry sections have atmospheric depth.
+- **Motion:** CSS-only outside React; Motion (`motion`, formerly Framer Motion) in React (the
+  user installs it). One orchestrated page-load reveal beats scattered micro-interactions.
+- **Components:** shadcn/ui primitives wherever they exist (Button, Card, Dialog, Form...);
+  never hand-roll a component that is in the shadcn registry (add it from the registry
+  instead). Tailwind classes only: no inline `style={{}}`, no CSS modules.
+
 ## Restricted implementation patterns
 
 These restrictions remain in effect:
@@ -115,6 +137,12 @@ These restrictions remain in effect:
   person, checked against their workspace, envelope-encrypted, never logged or returned,
   sent only to that Databricks host. Never a shared/server PAT and never a PAT setting in
   `.env`.
+- One exception for **local testing only** (owner's decision, 2026-12-03): `seed-connections`
+  reads one person's sign-in values (PAT, service principal, OAuth client) from
+  `local-test.env` (gitignored, dockerignored), only with `APP_ENV=dev`, and stores them
+  through the normal setup drivers (checked, envelope-encrypted). Never read them from `.env`,
+  never in production, never a shared credential. Claude Desktop reaches the local stack
+  through `mcp-remote` (pinned, README 15.1).
 - Do not change the Microsoft account re-linking behaviour to reattach previously
   disconnected Fabric connections without resolving and testing the documented issue first
   (README section 20).

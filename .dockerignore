@@ -1,5 +1,6 @@
 # Never in the image: secrets, local state, tooling, caches.
 .env
+local-test.env
 .local/
 .venv/
 .git/

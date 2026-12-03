@@ -106,6 +106,28 @@ services:
       - "127.0.0.1:8002:8002"
     command: ["python", "-m", "backend.main"]
 
+  # LOCAL TESTING ONLY (APP_ENV=dev). Never started by `up` (profile "local"): run it on
+  # demand with `docker compose run --rm iq-seed` to set up the local connection from
+  # ./local-test.env (the one fixed place for it; README section 15.1). It refuses to run
+  # unless APP_ENV=dev, and fails rather than creating anything if the file is missing.
+  iq-seed:
+    <<: *iq-service
+    profiles: ["local"]
+    environment:
+      <<: *iq-environment
+    volumes:
+      - iq-keys:/data
+      - type: bind
+        source: ./local-test.env
+        target: /app/local-test.env
+        read_only: true
+        bind:
+          create_host_path: false
+    # Extra words are added: `docker compose run --rm iq-seed --sign-in-again`.
+    entrypoint: ["python", "-m", "backend.main", "seed-connections", "/app/local-test.env"]
+    command: []
+    restart: "no"
+
   gateway:
     image: nginx:1.28.0-alpine
     ports:
