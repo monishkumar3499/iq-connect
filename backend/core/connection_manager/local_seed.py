@@ -139,8 +139,6 @@ def parse(values: dict[str, str]) -> tuple[str, ConnectionSpec]:
     if platform not in PLATFORMS:
         raise SeedError(f"Set WAREHOUSE_PLATFORM to one of: {', '.join(PLATFORMS)}.")
     warehouse = _part_spec(values, platform, "warehouse")
-    if not warehouse.resource:
-        raise SeedError(f"Set {platform.upper()}_WAREHOUSE: the warehouse's name (or id).")
     model = None
     if values.get("FABRIC_SEMANTIC_MODEL"):
         # Semantic models always come from Fabric, whatever the warehouse platform.
@@ -308,7 +306,7 @@ def _part(state: Any, user_id: uuid.UUID, connection_id: uuid.UUID, kind: str,
             return False
         return _connect(state, user_id, driver, spec)
     except PROBLEMS as error:
-        raise SeedError(f"{driver.label}: {error}") from None
+        raise SeedError(f"{driver.label}: {str(error) or type(error).__name__}") from None
 
 
 def _complete(state: Any, user_id: uuid.UUID, connection_id: uuid.UUID) -> str:

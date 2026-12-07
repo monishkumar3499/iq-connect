@@ -14,6 +14,7 @@ frontend/dist/
 tests/
 *.png
 README.md
+LOCAL_SETUP.md
 src/
 docker-compose.yml
 **/__pycache__/

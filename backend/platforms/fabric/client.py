@@ -23,7 +23,10 @@ _MAX_PAGES = 20
 
 def _explain(response: httpx.Response) -> str:
     if response.status_code == 401:
-        return "Fabric rejected the sign-in (401). Link your Microsoft account again."
+        return ("Fabric rejected the sign-in (401). Microsoft sign-in: link your Microsoft "
+                "account again. Service principal: a Fabric admin must switch on 'Service "
+                "principals can use Fabric APIs' (Admin portal -> Tenant settings -> Developer "
+                "settings) for this app, and the app must be a member of the workspace.")
     if response.status_code == 403:
         return "You don't have access to this Fabric item (403)."
     if response.status_code == 404:
